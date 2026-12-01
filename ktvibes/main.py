@@ -143,6 +143,12 @@ async def revalidate_static(request, call_next):
         response.headers["Cache-Control"] = "no-cache"
     return response
 
+@app.get("/sw.js")
+async def service_worker():
+    """karaoke-server: parallel video downloads for a TV on the public name (static/sw.js). Served from the root so its
+    scope covers /media/ and /scenery/; tv.js registers it only off the LAN."""
+    return FileResponse(ROOT / "static/sw.js", media_type="text/javascript", headers={"Cache-Control": "no-cache"})
+
 # The TV is the front page: someone on a laptop can open the remote from it, but not the other way round.
 @app.get("/")
 @app.get("/tv")

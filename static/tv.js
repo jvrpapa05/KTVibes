@@ -1,6 +1,17 @@
 import {$,el,connect,api,clock,throttle,prepLabel,syncRanges,REDUCED,thumbnail,noteCovers,newSongs,marquees,prepPercent} from './shared.js';
 const music=$('instrumental'),voice=$('vocals'),video=$('backdrop');
 video.muted=true;
+// karaoke-server: opened through the public name (not the LAN), each connection through the tunnel is slow, so videos
+// are fetched in parallel pieces by a service worker (sw.js), and scenery starts on its 720p copy (the 1080p films need
+// more than the tunnel carries). On the LAN nothing changes. ?parallel forces it, for testing.
+const PRIVATE_HOST=/^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[?::1\]?$)/;
+const PUBLIC_ROUTE=new URLSearchParams(location.search).has('parallel')||!PRIVATE_HOST.test(location.hostname);
+if(PUBLIC_ROUTE&&'serviceWorker' in navigator){
+ navigator.serviceWorker.register('/sw.js').catch(e=>console.warn('Parallel video downloads unavailable',e));
+ // HTTP/2 or 3 (through Traefik) has no 6-connections-per-server limit, so the worker may fetch 8 pieces at once
+ const protocol=performance.getEntriesByType('navigation')[0]?.nextHopProtocol||'';
+ navigator.serviceWorker.ready.then(r=>r.active?.postMessage({parallel:/^h[23]/.test(protocol)?8:4}));
+}
 let breather=0,guide,state,lyrics=[],firstLine=-1,stemGain=1,currentKey=null,context,musicGain,voiceGain,shifter,enabled=false,activeLine=-1,starting=false,generation=0,lastReport=0,seekTo=null,serverSkew=0,buffering=false,videoStarting=false,lyricsPositioned=false,lastSeek=0,shownPair='',fitKey='';
 const error=text=>$('tv-error').textContent=text;
 // This screen remembers its own display settings and restores them each time it (re)connects.
@@ -84,6 +95,9 @@ function render(next){
   if(state.current){
    const item=state.current;
    video.hidden=!item.video;$('video-shade').hidden=!item.video;
+   // karaoke-server: on the public name a song showing scenery doesn't download its hidden video meanwhile
+   // (preload none: it still starts at once if the room switches back to the original video)
+   video.preload=PUBLIC_ROUTE&&sceneryNow()?'none':'auto';
    if(item.video){video.src=videoFile(item);video.load();watchFps(item);}else{video.removeAttribute('src');video.load();}
    stemGain=item.gain||1;applyGain();seekTo=state.position||0;music.src=`/media/${item.id}/no_vocals`;voice.src=`/media/${item.id}/vocals`;music.load();voice.load();
    $('song-title').textContent=item.title;$('song-artist').textContent=item.artist;$('now-art').src=thumbnail(item.id);$('song-singer').textContent=item.singer||'';$('song-singer').hidden=!item.singer;$('next-singer').textContent=item.singer?`🎤 ${item.singer}`:'';$('next-singer').hidden=!item.singer;$('next-title').textContent=$('card-title').textContent=item.title;$('next-art').src=thumbnail(item.id,'hqdefault');$('next-artist').textContent=$('card-artist').textContent=item.artist;$('card-number').textContent=item.number??'-----';$('card-credit').textContent=`원곡 ${item.artist}`;$('spec-length').textContent=clock(item.duration);
@@ -121,14 +135,16 @@ const scenery=document.getElementById('scenery');
 // spot (so its audio doesn't stutter while the screen struggles). The next song tries 1080p again.
 let liteSong=null,sceneryWatch=[];
 try{localStorage.removeItem('karaoke.sceneryLite');}catch{}  // 1.31.2 remembered it per TV; no longer
-const sceneryLite=()=>!!state?.current&&liteSong===state.current.key;
+const sceneryLite=()=>PUBLIC_ROUTE||!!state?.current&&liteSong===state.current.key;
 function showScenery(waiting){
  const sc=sceneryNow();
  if(!sc||waiting){if(!scenery.paused)scenery.pause();scenery.hidden=true;return false;}
  const src=`/scenery/${sceneryLite()&&sc.lite?sc.lite:sc.file}`;
  if(scenery.dataset.src!==src){scenery.dataset.src=src;scenery.src=src;scenery.load();}
  const target=sc.start+(music.currentTime||0);
- if(scenery.readyState>=1&&Math.abs(scenery.currentTime-target)>2)scenery.currentTime=target;
+ // karaoke-server: on the public name every jump costs seconds of loading, and by then a 2 s limit is crossed again (a
+ // seek loop). Scenery is only background, so there it may drift 20 s, and a jump lands 4 s ahead to load meanwhile.
+ if(scenery.readyState>=1&&Math.abs(scenery.currentTime-target)>(PUBLIC_ROUTE?20:2))scenery.currentTime=target+(PUBLIC_ROUTE?4:0);
  if(music.paused||!state.playing){if(!scenery.paused)scenery.pause();}else if(scenery.paused&&scenery.readyState>=2)scenery.play().catch(()=>{});
  scenery.hidden=false;
  if(!video.paused)video.pause();
@@ -620,7 +636,7 @@ setInterval(()=>{
  const dropped=q.droppedVideoFrames-lastFrames.dropped,total=q.totalVideoFrames-lastFrames.total;lastFrames={dropped:q.droppedVideoFrames,total:q.totalVideoFrames};
  // karaoke-server: a new video source restarts the browser's counters; skip that window instead of reporting nonsense
  if(dropped<0||total<0){tvStats.jumps=0;tvStats.waits=0;tvStats.maxDrift=0;return;}
- send({action:'tv_stats',value:{song:state.current.id,scenery:shown===scenery,height:shown.videoHeight,dropped,frames:total,waits:tvStats.waits,jumps:tvStats.jumps,max_drift:Math.round(tvStats.maxDrift*1000),agent:navigator.userAgent.slice(0,160)}});
+ send({action:'tv_stats',value:{song:state.current.id,scenery:shown===scenery,height:shown.videoHeight,dropped,frames:total,waits:tvStats.waits,jumps:tvStats.jumps,max_drift:Math.round(tvStats.maxDrift*1000),parallel:PUBLIC_ROUTE&&!!navigator.serviceWorker?.controller,agent:navigator.userAgent.slice(0,160)}});
  tvStats.jumps=0;tvStats.waits=0;tvStats.maxDrift=0;
 },30000);
 

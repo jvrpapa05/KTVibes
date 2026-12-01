@@ -65,6 +65,14 @@ class APITests(unittest.TestCase):
                 asyncio.run(main.idle_restart())
             self.assertEqual((len(kills), main.exit_code), (1, main.IDLE_EXIT))
 
+    def test_the_parallel_video_worker_is_served_from_the_root(self):
+        # karaoke-server: static/sw.js at /sw.js, so its scope covers /media/ and /scenery/ (tv.js registers it off the LAN)
+        response = self.client.get('/sw.js')
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('javascript', response.headers['content-type'])
+        self.assertEqual(response.headers['cache-control'], 'no-cache')
+        self.assertIn('respondWith', response.text)
+
     def test_phone_actions_count_as_use_but_polling_does_not(self):
         main = self.main
         main.last_used = 0
