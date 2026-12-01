@@ -6,11 +6,12 @@ video.muted=true;
 // more than the tunnel carries). On the LAN nothing changes. ?parallel forces it, for testing.
 const PRIVATE_HOST=/^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[?::1\]?$)/;
 const PUBLIC_ROUTE=new URLSearchParams(location.search).has('parallel')||!PRIVATE_HOST.test(location.hostname);
+// HTTP/2 or 3 (through Traefik) has no 6-connections-per-server limit: there the worker fetches 16 pieces at once
+// (~7.5 Mbit/s through the tunnel, measured 2026-12-01: it grows with each piece), enough for 1080p scenery too.
+const H2=/^h[23]/.test(performance.getEntriesByType('navigation')[0]?.nextHopProtocol||'');
 if(PUBLIC_ROUTE&&'serviceWorker' in navigator){
  navigator.serviceWorker.register('/sw.js').catch(e=>console.warn('Parallel video downloads unavailable',e));
- // HTTP/2 or 3 (through Traefik) has no 6-connections-per-server limit, so the worker may fetch 8 pieces at once
- const protocol=performance.getEntriesByType('navigation')[0]?.nextHopProtocol||'';
- navigator.serviceWorker.ready.then(r=>r.active?.postMessage({parallel:/^h[23]/.test(protocol)?8:4}));
+ navigator.serviceWorker.ready.then(r=>r.active?.postMessage({parallel:H2?16:4}));
 }
 let breather=0,guide,state,lyrics=[],firstLine=-1,stemGain=1,currentKey=null,context,musicGain,voiceGain,shifter,enabled=false,activeLine=-1,starting=false,generation=0,lastReport=0,seekTo=null,serverSkew=0,buffering=false,videoStarting=false,lyricsPositioned=false,lastSeek=0,shownPair='',fitKey='';
 const error=text=>$('tv-error').textContent=text;
@@ -135,7 +136,7 @@ const scenery=document.getElementById('scenery');
 // spot (so its audio doesn't stutter while the screen struggles). The next song tries 1080p again.
 let liteSong=null,sceneryWatch=[];
 try{localStorage.removeItem('karaoke.sceneryLite');}catch{}  // 1.31.2 remembered it per TV; no longer
-const sceneryLite=()=>PUBLIC_ROUTE||!!state?.current&&liteSong===state.current.key;
+const sceneryLite=()=>PUBLIC_ROUTE&&!H2||!!state?.current&&liteSong===state.current.key;  // 720p from the start only without HTTP/2
 function showScenery(waiting){
  const sc=sceneryNow();
  if(!sc||waiting){if(!scenery.paused)scenery.pause();scenery.hidden=true;return false;}
@@ -686,6 +687,17 @@ const PREFER_30='karaoke.prefer30fps';
 const prefer30=()=>{try{return localStorage.getItem(PREFER_30)==='1';}catch{return false;}};
 let fpsWatch=null;
 function videoFile(item){return `/media/${item.id}/${item.video_30&&prefer30()?'video-30.mp4':'video.mp4'}`;}
+// karaoke-server: on the public name, the next song's video starts loading in the last minute of the current song (the
+// worker keeps 8 MB of it), so it plays at once instead of stalling while the song has already begun.
+let warmedKey=null;
+setInterval(()=>{
+ const next=state?.upcoming?.[0];
+ if(!PUBLIC_ROUTE||!navigator.serviceWorker?.controller||!state?.current||!next||next.status!=='ready'||!next.video||warmedKey===next.key)return;
+ if(!(music.duration>0)||music.duration-music.currentTime>60)return;
+ if(next.scenery_ok&&state.lyric_video==='scenery'&&state.video_mode!=='hide')return;  // it will show scenery instead
+ warmedKey=next.key;
+ fetch(videoFile(next),{headers:{range:'bytes=0-262143'}}).then(r=>r.arrayBuffer()).catch(()=>{});
+},5000);
 setInterval(()=>{
  const sc=sceneryNow();
  if(sceneryLite()||!sc?.lite||scenery.hidden||scenery.paused||!scenery.getVideoPlaybackQuality){sceneryWatch=[];return;}
