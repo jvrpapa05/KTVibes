@@ -6,12 +6,12 @@ video.muted=true;
 // more than the tunnel carries). On the LAN nothing changes. ?parallel forces it, for testing.
 const PRIVATE_HOST=/^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[?::1\]?$)/;
 const PUBLIC_ROUTE=new URLSearchParams(location.search).has('parallel')||!PRIVATE_HOST.test(location.hostname);
-// HTTP/2 or 3 (through Traefik) has no 6-connections-per-server limit: there the worker fetches 16 pieces at once
+// HTTP/2 or 3 (through Traefik) has no 6-connections-per-server limit: there the worker fetches 24 pieces at once
 // (~7.5 Mbit/s through the tunnel, measured 2026-12-01: it grows with each piece), enough for 1080p scenery too.
 // A TV browser that doesn't say (an empty nextHopProtocol) is taken as HTTP/2 over https: Traefik offers it to all.
 const PROTOCOL=performance.getEntriesByType('navigation')[0]?.nextHopProtocol||'';
 const H2=/^h[23]/.test(PROTOCOL)||(!PROTOCOL&&location.protocol==='https:');
-const PIECES=H2?16:4;
+const PIECES=H2?24:4;
 // what the worker reports it really uses (1.47.0 asked for 16, the worker capped at 12 and kept 4)
 let piecesInUse=null;
 if(PUBLIC_ROUTE&&'serviceWorker' in navigator){
