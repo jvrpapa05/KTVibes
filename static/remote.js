@@ -144,10 +144,8 @@ function showControls(before){
  const v=view();$('sheet-scope').textContent=editingOwn()?`Your settings · used when ${singer()}'s songs play`:'Changes show on the device';
  for(const id of ['skip','scrub','key-down','key-up'])$(id).disabled=!state.current;
  $('scrub').max=state.current?.duration||1;
- for(const [id,value] of [['vocal',v.vocal],['music',v.music]]){
-  if(document.activeElement!==$(id)&&!gliding)$(id).value=value;$(`${id}-value`).textContent=`${Math.round(value*100)}%`;
- }
- for(const b of document.querySelectorAll('.presets button')){b.setAttribute('aria-pressed',Math.abs(b.dataset.vocal-v.vocal)<.005&&Math.abs(b.dataset.music-v.music)<.005);}
+ // karaoke-server: guide vocals and music are tapped up and down in 10% steps, like lyric size (user, 2026-12-01: no presets)
+ for(const id of ['vocal','music']){$(`${id}-value`).textContent=`${Math.round(v[id]*100)}%`;$(`${id}-down`).disabled=v[id]<=1e-9;$(`${id}-up`).disabled=v[id]>=1-1e-9;}
  if(editingOwn())$('key-down').disabled=$('key-up').disabled=false;  // your key can be set before your song
  $('key-down').disabled||=v.key<=-6;$('key-up').disabled||=v.key>=6;
  if(v.key!==shownKey){rollKey(v.key,shownKey===null?0:v.key-shownKey);shownKey=v.key;}
@@ -174,20 +172,10 @@ function rollKey(key,direction){
 $('key-down').onclick=()=>{haptic(8);send({action:'key',value:view().key-1});};
 $('key-up').onclick=()=>{haptic(8);send({action:'key',value:view().key+1});};
 $('key-reset').onclick=()=>send({action:'key',value:0});
-for(const [id,action] of [['vocal','vocal'],['music','music']]){const sendValue=throttle(value=>send({action,value}));$(id).oninput=()=>sendValue(Number($(id).value));}
-// Presets set both sliders, gliding there so the change is visible; A cappella is the singer alone.
-let gliding=false;
-for(const b of document.querySelectorAll('.presets button'))b.onclick=()=>{
- const to=[Number(b.dataset.vocal),Number(b.dataset.music)],from=[Number($('vocal').value),Number($('music').value)],start=performance.now();
- haptic(6);send({action:'vocal',value:to[0]});send({action:'music',value:to[1]});
- if(REDUCED.matches)return;
- gliding=true;
- const step=now=>{
-  const k=Math.min(1,(now-start)/350),e=1-(1-k)**3;
-  $('vocal').value=from[0]+(to[0]-from[0])*e;$('music').value=from[1]+(to[1]-from[1])*e;syncRanges();
-  if(k<1)requestAnimationFrame(step);else{gliding=false;if(state)showControls(state);}
- };
- requestAnimationFrame(step);
+// (data-level, not data-mix: classic-remote.js still binds [data-mix] to the room's values)
+for(const b of document.querySelectorAll('[data-level]'))b.onclick=()=>{
+ const now=view()?.[b.dataset.level]??0;haptic(6);
+ send({action:b.dataset.level,value:Math.round(Math.max(0,Math.min(1,now+Number(b.dataset.step)))*10)/10});
 };
 // Segmented: room display settings and the pronunciation guide.
 const SEGMENTED=document.querySelectorAll('.seg');

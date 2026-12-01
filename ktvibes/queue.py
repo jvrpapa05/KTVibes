@@ -61,7 +61,7 @@ EXPIRED = "Names are kept for 3 hours. Enter your name to keep singing."
 PROFILE = ("vocal", "music", "key", "speed", "lyric_scale", "video_mode", "lyric_mode")
 # karaoke-server (user, 2026-11-28): what a new name starts with. Guide vocals at 10%, so every new singer hears that
 # the voice can be taken out; what they then choose is theirs until the account is deleted.
-DEFAULTS = {"vocal": 0.1, "music": 1.0, "key": 0, "speed": 1.0, "lyric_scale": 1.0, "video_mode": "show", "lyric_mode": "two"}
+DEFAULTS = {"vocal": 0.5, "music": 1.0, "key": 0, "speed": 1.0, "lyric_scale": 1.0, "video_mode": "show", "lyric_mode": "two"}
 HISTORY = 200  # remembered plays, for the remote's "Recent" list
 UNDO_SECONDS = 15  # how long a removal can be taken back
 SAVE_EVERY = 10  # seconds between queue.json writes for position reports alone

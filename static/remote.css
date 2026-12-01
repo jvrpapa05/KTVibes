@@ -188,10 +188,6 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:4px;height
 input[type=range]::-moz-range-thumb{width:4px;height:var(--handle);border:0;border-radius:2px;background:var(--lime)}
 input[type=range]:disabled{opacity:.4;cursor:default}
 .scrub input[type=range]{--track:8px;--handle:28px;--gap:4px}
-.presets{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
-.presets button{height:34px;padding:0 12px;border-radius:17px;border:1px solid var(--line);font-size:13px;color:var(--muted);transition:border-radius .3s var(--bouncy),background .2s,color .2s}
-.presets button:active{border-radius:8px}
-.presets button[aria-pressed=true]{background:#d7fc7022;border-color:#d7fc7066;color:var(--lime)}
 /* Key stepper: the number rolls up for ♯, down for ♭. */
 .stepper{display:flex;align-items:center;gap:16px;margin-top:8px;padding:12px;border-radius:26px;background:#121513;border:1px solid var(--line)}
 .stepper button{width:68px;height:68px;flex:none;border-radius:34px;background:var(--panel2);font:700 28px 'Space Grotesk',sans-serif;transition:border-radius .35s var(--bouncy),transform .35s var(--bouncy),background .2s,color .2s}

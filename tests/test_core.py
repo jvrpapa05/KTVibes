@@ -350,22 +350,22 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(state.vocal, 1)                       # Anna's choice, kept for her songs
             await state.control({'action': 'key', 'value': -2})
             await sing('bbbbbbbbbbb', 'Bea')
-            self.assertEqual((state.vocal, state.key, state.speed), (0.1, 0, 1.0))  # a first-timer starts from the defaults
-            await state.control({'action': 'vocal', 'value': 0.5})
+            self.assertEqual((state.vocal, state.key, state.speed), (0.5, 0, 1.0))  # a first-timer starts from the defaults
+            await state.control({'action': 'vocal', 'value': 0.3})
             await state.control({'action': 'speed', 'value': 0.9})
             await state.control({'action': 'key', 'value': 1})
             await sing('ccccccccccc', 'anna')  # same singer, any case
             self.assertEqual((state.vocal, state.key, state.speed), (1, -2, 1.0))
             await sing('ddddddddddd', 'Bea')
-            self.assertEqual((state.vocal, state.key, state.speed), (0.5, 1, 1.0))  # karaoke-server: speed removed, always 100%
+            self.assertEqual((state.vocal, state.key, state.speed), (0.3, 1, 1.0))  # karaoke-server: speed removed, always 100%
             await sing('eeeeeeeeeee', '')  # no name: the defaults, nothing saved
             await state.control({'action': 'key', 'value': 4})
             self.assertEqual((state.key, state.profiles['bea']['key']), (4, 1))
-            self.assertEqual(state.vocal, 0.1)                     # a song without a name: the defaults
+            self.assertEqual(state.vocal, 0.5)                     # a song without a name: the defaults
             await state.broadcast()
             again = State(); again.restore(path, seed=lambda: {})
             self.assertEqual({k: again.profiles['anna'][k] for k in ('key', 'speed')}, {'key': -2, 'speed': 1.0})
-            self.assertEqual(state.snapshot()['defaults']['vocal'], 0.1)
+            self.assertEqual(state.snapshot()['defaults']['vocal'], 0.5)
 
     async def test_singer_profile_covers_display_settings_too(self):
         state = State()
@@ -434,7 +434,7 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state.account_left('Ana B'), queue.ACCOUNT_LIFE)
         (await state.add('bbbbbbbbbbb', 'A', 'S', 'Ana B'))['status'] = 'ready'
         state.advance()
-        self.assertEqual((state.key, state.vocal, state.lyric_scale), (0, 0.1, 1.0))
+        self.assertEqual((state.key, state.vocal, state.lyric_scale), (0, 0.5, 1.0))
 
     def test_version_is_semver_and_broadcast(self):
         # karaoke-server: ktvibes/VERSION is our SemVer, sent with the state so the TV and remotes can show it.
