@@ -10,9 +10,14 @@
 // connection. Anything unexpected (no range, a server answer that isn't 206, an error) falls back to a plain fetch.
 
 const PIECE = 256 * 1024;   // bytes per request: small, so the first one arrives quickly even at 70 KB/s
-let PARALLEL = 4;           // pieces downloading at once, over all videos (leaves 2 of a browser's 6 HTTP/1.1 connections
-                            // for the audio); the video read most recently goes first, so a hidden one can't crowd it out.
-                            // Over HTTP/2 (the public name, through Traefik) there's no such limit: tv.js asks for 8.
+// Pieces downloading at once, over all videos; the video read most recently goes first, so a hidden one can't crowd it
+// out. 4 leaves 2 of a browser's 6 HTTP/1.1 connections for the audio; over HTTP/2 (the public name, through Traefik)
+// there's no such limit and tv.js asks for 16. It comes in the worker's own address (/sw.js?parallel=16), so a worker
+// the browser stopped and started again still knows it (1.47.1: a message alone was lost, and 16 was over the old cap).
+const MAX_PARALLEL = 24;
+const clampParallel = n => (n >= 1 && n <= MAX_PARALLEL ? Math.round(n) : null);
+let PARALLEL = clampParallel(Number(new URL(location.href).searchParams.get('parallel'))) || 4;
+const TRIES = 3;            // a piece that fails (a dropped connection, a 5xx from the tunnel) is asked for again
 const WINDOW = 16;          // pieces in one answer to the video (4 MB); the video then asks for the next range
 const AHEAD = 32;           // pieces kept downloading ahead of what the video is reading (8 MB)
 const KEEP_BEHIND = 4;      // pieces kept behind the read position (small seeks back)
@@ -27,8 +32,10 @@ let queue = [], active = 0; // pieces waiting to start, and pieces downloading, 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', event => event.waitUntil(self.clients.claim()));
 self.addEventListener('message', event => {
-  const n = Number(event.data?.parallel);
-  if (n >= 1 && n <= 12) { PARALLEL = n; pump(); }
+  const n = clampParallel(Number(event.data?.parallel));
+  if (n) { PARALLEL = n; pump(); }
+  // the TV reports what the worker really uses
+  event.ports?.[0]?.postMessage({parallel: PARALLEL});
 });
 
 self.addEventListener('fetch', event => {
@@ -59,13 +66,22 @@ function piece(url, f, index) {
     p.started = true; active++;
     try {
       const start = index * PIECE, end = f.total ? Math.min(start + PIECE, f.total) - 1 : start + PIECE - 1;
-      const response = await fetch(url, {headers: {range: `bytes=${start}-${end}`}, cache: 'no-store'});
-      if (response.status !== 206) throw new Error(`status ${response.status}`);
-      const total = Number((response.headers.get('content-range') || '').split('/')[1]);
-      if (!total) throw new Error('no length');
-      if (f.total && f.total !== total) { f.pieces.clear(); f.total = total; throw new Error('the file changed'); }
-      f.total = total; f.type = response.headers.get('content-type') || f.type;
-      resolve(new Uint8Array(await response.arrayBuffer()));
+      for (let attempt = 1; ; attempt++) {
+        try {
+          const response = await fetch(url, {headers: {range: `bytes=${start}-${end}`}, cache: 'no-store'});
+          if (response.status !== 206) throw Object.assign(new Error(`status ${response.status}`), {retry: response.status >= 500});
+          const total = Number((response.headers.get('content-range') || '').split('/')[1]);
+          if (!total) throw new Error('no length');
+          if (f.total && f.total !== total) { f.pieces.clear(); f.total = total; throw new Error('the file changed'); }
+          f.total = total; f.type = response.headers.get('content-type') || f.type;
+          resolve(new Uint8Array(await response.arrayBuffer()));
+          break;
+        } catch (error) {
+          // a network error (TypeError) or a 5xx is worth another go; a 404 or a changed file is not
+          if (attempt >= TRIES || !(error instanceof TypeError || error.retry)) throw error;
+          await new Promise(ok => setTimeout(ok, 500 * attempt));
+        }
+      }
     } catch (error) {
       f.pieces.delete(index); reject(error);
     } finally {

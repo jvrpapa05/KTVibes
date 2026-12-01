@@ -8,11 +8,25 @@ const PRIVATE_HOST=/^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|
 const PUBLIC_ROUTE=new URLSearchParams(location.search).has('parallel')||!PRIVATE_HOST.test(location.hostname);
 // HTTP/2 or 3 (through Traefik) has no 6-connections-per-server limit: there the worker fetches 16 pieces at once
 // (~7.5 Mbit/s through the tunnel, measured 2026-12-01: it grows with each piece), enough for 1080p scenery too.
-const H2=/^h[23]/.test(performance.getEntriesByType('navigation')[0]?.nextHopProtocol||'');
+// A TV browser that doesn't say (an empty nextHopProtocol) is taken as HTTP/2 over https: Traefik offers it to all.
+const PROTOCOL=performance.getEntriesByType('navigation')[0]?.nextHopProtocol||'';
+const H2=/^h[23]/.test(PROTOCOL)||(!PROTOCOL&&location.protocol==='https:');
+const PIECES=H2?16:4;
+// what the worker reports it really uses (1.47.0 asked for 16, the worker capped at 12 and kept 4)
+let piecesInUse=null;
 if(PUBLIC_ROUTE&&'serviceWorker' in navigator){
- navigator.serviceWorker.register('/sw.js').catch(e=>console.warn('Parallel video downloads unavailable',e));
- navigator.serviceWorker.ready.then(r=>r.active?.postMessage({parallel:H2?16:4}));
+ // the count rides in the worker's address, so it survives the browser stopping and restarting the worker
+ navigator.serviceWorker.register(`/sw.js?parallel=${PIECES}`).catch(e=>console.warn('Parallel video downloads unavailable',e));
+ navigator.serviceWorker.ready.then(r=>r.active?.postMessage({parallel:PIECES}));
 }
+function askPieces(){
+ const worker=navigator.serviceWorker?.controller;if(!worker)return;
+ const channel=new MessageChannel();channel.port1.onmessage=e=>{piecesInUse=e.data?.parallel??null;};
+ worker.postMessage({parallel:PIECES},[channel.port2]);
+}
+// s: how far ahead a video jumps off the LAN (grows to 12 s if that wasn't enough)
+const VIDEO_LEAD=4;
+let videoHold=null,videoLead=VIDEO_LEAD,lastVideoJump=0,lastVoiceSeek=0,videoRetries=0;
 let breather=0,guide,state,lyrics=[],firstLine=-1,stemGain=1,currentKey=null,context,musicGain,voiceGain,shifter,enabled=false,activeLine=-1,starting=false,generation=0,lastReport=0,seekTo=null,serverSkew=0,buffering=false,videoStarting=false,lyricsPositioned=false,lastSeek=0,shownPair='',fitKey='';
 const error=text=>$('tv-error').textContent=text;
 // This screen remembers its own display settings and restores them each time it (re)connects.
@@ -94,7 +108,7 @@ function render(next){
  if(state.current&&state.current.key===currentKey){const who=state.current.singer||'';if($('song-singer').textContent!==who){$('song-singer').textContent=who;$('song-singer').hidden=!who;$('next-singer').textContent=who?`🎤 ${who}`:'';$('next-singer').hidden=!who;}}
  if((state.current?.key||null)!==currentKey){
   endScore();  // skipped: the score stays through the breather
-  generation++;music.pause();voice.pause();video.pause();starting=false;buffering=false;videoStarting=false;currentKey=state.current?.key||null;activeLine=-1;relayout();lastSeek=state.seek_id;$('lyrics').replaceChildren();$('lyrics').scrollTo({top:0,behavior:'instant'});error('');
+  generation++;music.pause();voice.pause();video.pause();videoHold=null;videoLead=VIDEO_LEAD;videoRetries=0;starting=false;buffering=false;videoStarting=false;currentKey=state.current?.key||null;activeLine=-1;relayout();lastSeek=state.seek_id;$('lyrics').replaceChildren();$('lyrics').scrollTo({top:0,behavior:'instant'});error('');
   if(state.current){
    const item=state.current;
    video.hidden=!item.video;$('video-shade').hidden=!item.video;
@@ -360,7 +374,13 @@ let finishedKey=null;
 function finish(){if(!currentKey||finishedKey===currentKey)return;finishedKey=currentKey;if(classic()){if(scoredKey!==currentKey)showScore();endScore();}music.pause();voice.pause();video.pause();send({action:'ended',key:currentKey});}
 music.onended=finish;
 for(const audio of [music,voice])audio.onerror=()=>{if(currentKey)error('Audio could not load. Check the server or skip this song.');};
-video.onerror=()=>{video.hidden=true;$('video-shade').hidden=true;document.body.classList.remove('has-video');};
+video.onerror=()=>{
+ // karaoke-server: off the LAN a dropped download used to hide the video for the rest of the song (1.47.0, Lego House):
+ // load it again, up to 3 times a song, at the music's place
+ const item=state?.current,src=video.getAttribute('src'),token=generation;
+ if(PUBLIC_ROUTE&&item?.video&&src&&videoRetries<3){videoRetries++;console.warn('Video failed, loading it again',video.error?.message);
+  setTimeout(()=>{if(token!==generation)return;video.src=src;video.load();videoHold=null;},1500*videoRetries);return;}
+ video.hidden=true;$('video-shade').hidden=true;document.body.classList.remove('has-video');};
 async function start(){
  // A finished song stays paused while the server moves on, even if it stopped short of its file's end.
  if(starting||(finishedKey&&finishedKey===currentKey)||!music.paused||music.ended||music.readyState<3||voice.readyState<3)return;
@@ -408,14 +428,35 @@ function frame(now){
    // which you can't see; only a big one (over 1.5 s) jumps. Every jump makes the browser re-decode from the
    // last keyframe, so on a slower TV jumping at 0.12 s kept stalling the video and drifting it again.
    const drift=music.currentTime-video.currentTime,speed=state.speed??1;
-   if(Math.abs(drift)>1.5){video.currentTime=music.currentTime;video.playbackRate=speed;tvStats.jumps++;}
+   // karaoke-server: after a jump ahead (below), the video waits on its first frame there until the music arrives
+   if(videoHold!==null&&music.currentTime<videoHold&&drift<0&&drift>-videoLead-1){if(!video.paused)video.pause();}
+   else{
+   videoHold=null;
+   if(Math.abs(drift)>1.5){
+    // karaoke-server: a jump to where the music is now lands where nothing is downloaded yet; through the tunnel that
+    // takes seconds, so by then the music was ahead again and the video jumped again, all song long (1.47.0, Photograph:
+    // never shown). So off the LAN, a jump to a part not yet downloaded lands a few seconds ahead and waits there; a
+    // jump that still came too late lands further ahead next time.
+    const target=music.currentTime,ready=[...Array(video.buffered.length).keys()].some(i=>video.buffered.start(i)<=target&&target+1<video.buffered.end(i));
+    if(PUBLIC_ROUTE&&!ready){
+     videoLead=performance.now()-lastVideoJump<15000?Math.min(videoLead*1.5,12):VIDEO_LEAD;lastVideoJump=performance.now();
+     videoHold=target+videoLead;video.currentTime=videoHold;
+    }else video.currentTime=target;
+    video.playbackRate=speed;tvStats.jumps++;
+   }
    else if(Math.abs(drift)>0.12)video.playbackRate=speed*(1+Math.max(-.1,Math.min(.1,drift*.25)));
    else if(video.playbackRate!==speed)video.playbackRate=speed;
    if(Math.abs(drift)<=1.5)tvStats.maxDrift=Math.max(tvStats.maxDrift,Math.abs(drift));  // song-start syncs aren't lag
-   if(video.paused&&!video.ended&&!videoStarting){videoStarting=true;const token=generation;video.play().catch(()=>{if(token===generation)video.hidden=true;}).finally(()=>{if(token===generation)videoStarting=false;});}
+   }
+   if(videoHold===null&&video.paused&&!video.ended&&!videoStarting){videoStarting=true;const token=generation;video.play().catch(()=>{if(token===generation)video.hidden=true;}).finally(()=>{if(token===generation)videoStarting=false;});}
   }else if(!video.paused)video.pause();
   if(state.current){
-   if(!music.paused&&!voice.paused&&Math.abs(voice.currentTime-music.currentTime)>0.08)voice.currentTime=music.currentTime;
+   // karaoke-server: re-seek the vocals only where they're downloaded, or at most every 3 s: seeking a starved track on
+   // every frame asked for a new piece each time and none ever arrived (1.47.0, Photograph: 125 requests in a minute)
+   if(!music.paused&&!voice.paused&&Math.abs(voice.currentTime-music.currentTime)>0.08){
+    const t=music.currentTime,ready=[...Array(voice.buffered.length).keys()].some(i=>voice.buffered.start(i)<=t&&t+0.5<voice.buffered.end(i));
+    if(ready||performance.now()-lastVoiceSeek>3000){voice.currentTime=t;lastVoiceSeek=performance.now();}
+   }
    const time=music.currentTime+state.offset;const lines=lyrics;let index=-1;
    // Lines switch on their sung words (start), so a stamp never cuts off the previous line's last word.
    for(let i=0;i<lines.length&&startOf(i)<=time;i++)index=i;
@@ -632,6 +673,7 @@ const tvStats={jumps:0,waits:0,maxDrift:0};
 video.addEventListener('waiting',()=>{if(!video.paused)tvStats.waits++;});
 let lastFrames={dropped:0,total:0};
 setInterval(()=>{
+ if(PUBLIC_ROUTE)askPieces();
  // karaoke-server: whichever video is showing: the song's own, or scenery instead of a lyric video
  const shown=!scenery.hidden?scenery:video;
  if(!state?.current||shown.paused||shown.hidden||!shown.videoHeight)return;
@@ -639,7 +681,7 @@ setInterval(()=>{
  const dropped=q.droppedVideoFrames-lastFrames.dropped,total=q.totalVideoFrames-lastFrames.total;lastFrames={dropped:q.droppedVideoFrames,total:q.totalVideoFrames};
  // karaoke-server: a new video source restarts the browser's counters; skip that window instead of reporting nonsense
  if(dropped<0||total<0){tvStats.jumps=0;tvStats.waits=0;tvStats.maxDrift=0;return;}
- send({action:'tv_stats',value:{song:state.current.id,scenery:shown===scenery,height:shown.videoHeight,dropped,frames:total,waits:tvStats.waits,jumps:tvStats.jumps,max_drift:Math.round(tvStats.maxDrift*1000),parallel:PUBLIC_ROUTE&&!!navigator.serviceWorker?.controller,agent:navigator.userAgent.slice(0,160)}});
+ send({action:'tv_stats',value:{song:state.current.id,scenery:shown===scenery,height:shown.videoHeight,dropped,frames:total,waits:tvStats.waits,jumps:tvStats.jumps,max_drift:Math.round(tvStats.maxDrift*1000),parallel:PUBLIC_ROUTE&&!!navigator.serviceWorker?.controller,pieces:piecesInUse,proto:PROTOCOL||null,agent:navigator.userAgent.slice(0,160)}});
  tvStats.jumps=0;tvStats.waits=0;tvStats.maxDrift=0;
 },30000);
 
