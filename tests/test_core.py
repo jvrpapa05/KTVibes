@@ -378,9 +378,9 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         await state.control({'action': 'lyric_mode', 'value': 'scroll'})
         await state.control({'action': 'music', 'value': 0.6})
         state.advance()                                   # Bea: first time, gets the defaults, not Anna's room
-        self.assertEqual((state.lyric_scale, state.lyric_mode, state.music), (1.5, 'two', 1.0))
+        self.assertEqual((state.lyric_scale, state.lyric_mode, state.music), (1.0, 'two', 1.0))
         await state.control({'action': 'video_mode', 'value': 'show'})
-        await state.control({'action': 'lyric_scale', 'value': 1.0})
+        await state.control({'action': 'lyric_scale', 'value': 1.2})
         (await state.add('ccccccccccc', 'A', 'S', 'Anna'))['status'] = 'ready'
         state.advance()                                   # Anna again: all her settings come back
         self.assertEqual((state.lyric_scale, state.video_mode, state.lyric_mode, state.music), (2.0, 'show', 'scroll', 0.6))  # karaoke-server: video always shows
@@ -434,7 +434,7 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state.account_left('Ana B'), queue.ACCOUNT_LIFE)
         (await state.add('bbbbbbbbbbb', 'A', 'S', 'Ana B'))['status'] = 'ready'
         state.advance()
-        self.assertEqual((state.key, state.vocal, state.lyric_scale), (0, 0.1, 1.5))
+        self.assertEqual((state.key, state.vocal, state.lyric_scale), (0, 0.1, 1.0))
 
     def test_version_is_semver_and_broadcast(self):
         # karaoke-server: ktvibes/VERSION is our SemVer, sent with the state so the TV and remotes can show it.

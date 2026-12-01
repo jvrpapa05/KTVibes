@@ -203,7 +203,7 @@ for(const seg of SEGMENTED)seg.onclick=e=>{const b=e.target.closest('button');if
 addEventListener('resize',()=>SEGMENTED.forEach(placePill));
 {const sized=new ResizeObserver(entries=>entries.forEach(entry=>placePill(entry.target)));SEGMENTED.forEach(seg=>sized.observe(seg));}
 // karaoke-server: the Fix lyrics section is gone (user, 2026-11-22: "the party is for fun"); votes catch bad lyrics now
-const sizeStep=delta=>{const now=view()?.lyric_scale??1.5;haptic(6);send({action:'lyric_scale',value:Math.round(Math.max(0.6,Math.min(2.5,now+delta))*10)/10});};
+const sizeStep=delta=>{const now=view()?.lyric_scale??1;haptic(6);send({action:'lyric_scale',value:Math.round(Math.max(0.6,Math.min(2.5,now+delta))*10)/10});};
 $('size-down').onclick=()=>sizeStep(-0.1);$('size-up').onclick=()=>sizeStep(0.1);
 function openSheet(){document.body.classList.add('sheet-open');$('sheet').inert=false;haptic(8);requestAnimationFrame(()=>SEGMENTED.forEach(placePill));}
 function closeSheet(){document.body.classList.remove('sheet-open');$('sheet').inert=true;}

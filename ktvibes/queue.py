@@ -61,7 +61,7 @@ EXPIRED = "Names are kept for 3 hours. Enter your name to keep singing."
 PROFILE = ("vocal", "music", "key", "speed", "lyric_scale", "video_mode", "lyric_mode")
 # karaoke-server (user, 2026-11-28): what a new name starts with. Guide vocals at 10%, so every new singer hears that
 # the voice can be taken out; what they then choose is theirs until the account is deleted.
-DEFAULTS = {"vocal": 0.1, "music": 1.0, "key": 0, "speed": 1.0, "lyric_scale": 1.5, "video_mode": "show", "lyric_mode": "two"}
+DEFAULTS = {"vocal": 0.1, "music": 1.0, "key": 0, "speed": 1.0, "lyric_scale": 1.0, "video_mode": "show", "lyric_mode": "two"}
 HISTORY = 200  # remembered plays, for the remote's "Recent" list
 UNDO_SECONDS = 15  # how long a removal can be taken back
 SAVE_EVERY = 10  # seconds between queue.json writes for position reports alone
@@ -98,7 +98,7 @@ class State:
         self.vocal = DEFAULTS["vocal"]
         self.music = 1.0  # instrumental (backing track) volume
         self.guide = "off"  # karaoke-server: pronunciation guides removed (English-only users); always off
-        self.lyric_scale = 1.5
+        self.lyric_scale = 1.0  # karaoke-server: 100% by default (user, 2026-12-01; upstream 1.5)
         self.video_mode = "show"  # show | blur | hide: blur suits lyric videos, whose own lyrics clash
         self.lyric_video = "scenery"  # karaoke-server: scenery | video, for songs whose video is a lyric video or audio upload
         self.family = "off"  # karaoke-server: Family-friendly mode: songs Spotify marks explicit are left out (user, 2026-11-26)
