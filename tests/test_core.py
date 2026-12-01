@@ -447,6 +447,7 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         # karaoke-server: fun extras. Always named, 60 characters max, one per phone per 10 s, photos in memory only.
         import ktvibes.queue as q
         state = State(); state.claim_singer('Vince', 'phone-v')
+        state.photo_check = lambda data: (True, 0.0)  # these fake bytes aren't images; the check has its own test
         tv, sent = object(), []
         async def fake_send(ws, message):
             sent.append((ws, message)); return True
@@ -475,6 +476,44 @@ b'\xff\xd8\xff' + b'0' * 100, 'image/jpeg', 'Vince', 'phone-v')
         self.assertNotIn(item['photo'], state.photos)
         await state.control({'action': 'hide', 'id': shout['id']})
         self.assertEqual(sent[-1], (tv, {'type': 'hide', 'id': shout['id']}))
+
+    async def test_a_photo_the_safety_check_refuses_never_reaches_the_tv(self):
+        # karaoke-server: refused photos are dropped (not kept), the TV and other phones hear nothing, and the
+        # sender gets a plain refusal. A check that can't run refuses too (fails closed).
+        import ktvibes.queue as q
+        from ktvibes import photocheck
+        state = State(); state.claim_singer('Vince', 'phone-v')
+        sent = []
+        async def fake_send(ws, message):
+            sent.append((ws, message)); return True
+        state.send = fake_send; state.player = tv = object(); state.clients = {tv: 'tv', 'remote-1': 'remote'}
+        state.photo_check = lambda data: (False, 0.97)
+        with self.assertRaises(q.PhotoRefused):
+            await state.add_photo(b'\xff\xd8\xff' + b'0' * 100, 'image/jpeg', 'Vince', 'phone-v')
+        self.assertEqual((state.photos, sent), ({}, []))
+        def broken(data):
+            raise photocheck.Unavailable('Photos are paused')
+        state.photo_check = broken
+        state.fun_last['photo:phone-v'] -= q.PHOTO_COOLDOWN
+        with self.assertRaises(photocheck.Unavailable):
+            await state.add_photo(b'\xff\xd8\xff' + b'0' * 100, 'image/jpeg', 'Vince', 'phone-v')
+        self.assertEqual((state.photos, sent), ({}, []))
+
+    def test_the_photo_safety_check_passes_an_ordinary_photo(self):
+        # karaoke-server: the real model (skipped when it isn't downloaded) on a plain picture; unreadable bytes
+        # are refused as unreadable, not scored.
+        import io
+        from PIL import Image, ImageDraw
+        from ktvibes import photocheck
+        snapshot = photocheck.MODELS_DIR / 'hf' / 'models--Falconsai--nsfw_image_detection' / 'snapshots' / photocheck.REVISION
+        if not (snapshot / 'model.safetensors').exists():
+            self.skipTest('photo check model not downloaded')
+        picture = Image.new('RGB', (640, 480), (40, 90, 160))
+        ImageDraw.Draw(picture).ellipse((200, 120, 440, 360), fill=(250, 210, 60))  # a sun in a blue sky
+        out = io.BytesIO(); picture.save(out, 'JPEG')
+        self.assertLess(photocheck.nsfw_score(out.getvalue()), 0.2)
+        with self.assertRaisesRegex(ValueError, "couldn't be read"):
+            photocheck.nsfw_score(b'\xff\xd8\xffnot really a jpeg')
 
     async def test_queue_plays_in_order_and_cannot_be_reordered(self):
         # karaoke-server: first come, first served.

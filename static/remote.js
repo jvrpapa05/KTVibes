@@ -689,8 +689,7 @@ async function photoDate(file){
  }catch{}
  const d=new Date(file.lastModified||Date.now());return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
 }
-async function sendPhoto(file){
- const taken=await photoDate(file),blob=await shrinkPhoto(file);
+async function sendPhoto({blob,taken}){
  const r=await fetch('/api/photo',{method:'POST',headers:{'Content-Type':'image/jpeg','X-Singer':encodeURIComponent(singer()),'X-Device':deviceId(),'X-Photo-Date':taken},body:blob});
  if(!r.ok){let m=`Couldn't send (${r.status})`;try{m=(await r.json()).detail||m;}catch{}throw new Error(m);}
 }
@@ -703,23 +702,58 @@ function showPhotoProgress(done,total,sending){
  if(!total){b.classList.remove('sending');b.style.removeProperty('--p');b.textContent='📷 Photo';return;}
  b.classList.add('sending');b.style.setProperty('--p',(done/total).toFixed(3));b.textContent=`Sending ${Math.min(done+(sending?1:0),total)} of ${total}`;
 }
+// karaoke-server: nothing goes to the TV straight from the picker. The picked photos are shrunk first (exactly
+// what would be sent) and shown in a "Send to the TV?" box: tap one to leave it out, then Send or Cancel. This
+// catches the wrong photo picked by accident; the server's safety check (photocheck.py) is the backstop.
+let photoPicks=[];  // [{blob, taken, url, on}] while the box is open
+function closePhotoBox(){photoPicks.forEach(p=>URL.revokeObjectURL(p.url));photoPicks=[];$('photo-grid').replaceChildren();$('photo-box').hidden=true;}
+function photoSendLabel(){
+ const n=photoPicks.filter(p=>p.on).length;
+ $('photo-send').disabled=!n;$('photo-send').textContent=n?`Send ${n} photo${n>1?'s':''}`:'Pick a photo to send';
+}
+$('photo-cancel').onclick=closePhotoBox;
 $('photo-input').onchange=async()=>{
- const files=[...($('photo-input').files||[])];if(!files.length)return;
+ const files=[...($('photo-input').files||[])];$('photo-input').value='';if(!files.length)return;
  const batch=files.slice(0,PHOTO_BATCH);
- if(files.length>PHOTO_BATCH)toast(`Sending the first ${PHOTO_BATCH} of ${files.length} photos`);
+ closePhotoBox();
+ $('photo-box-note').textContent=(files.length>PHOTO_BATCH?`Only the first ${PHOTO_BATCH} of ${files.length} can go at once. `:'')+'Everyone at the party will see these. Tap a photo to leave it out.';
+ const wait=document.createElement('p');wait.className='photo-wait';wait.textContent='Getting your photos ready…';
+ $('photo-grid').replaceChildren(wait);$('photo-grid').style.setProperty('--cols',batch.length>4?3:Math.min(batch.length,2));
+ $('photo-send').disabled=true;$('photo-send').textContent='Send';$('photo-box').hidden=false;
+ const ready=[];
+ for(const file of batch){
+  try{const taken=await photoDate(file),blob=await shrinkPhoto(file);ready.push({blob,taken,url:URL.createObjectURL(blob),on:true});}
+  catch(error){toast(error.message||"Couldn't open that photo",undefined,'err');}
+ }
+ if($('photo-box').hidden){ready.forEach(p=>URL.revokeObjectURL(p.url));return;}  // cancelled while getting ready
+ if(!ready.length){closePhotoBox();return;}
+ photoPicks=ready;
+ $('photo-grid').style.setProperty('--cols',ready.length>4?3:Math.min(ready.length,2));
+ $('photo-grid').replaceChildren(...ready.map((pick,i)=>{
+  const b=document.createElement('button');b.type='button';b.className='photo-pick';b.setAttribute('aria-pressed','true');
+  b.setAttribute('aria-label',`Photo ${i+1}`);
+  const img=document.createElement('img');img.src=pick.url;img.alt='';b.append(img);
+  b.onclick=()=>{pick.on=!pick.on;b.setAttribute('aria-pressed',String(pick.on));photoSendLabel();haptic(5);};
+  return b;
+ }));
+ photoSendLabel();
+};
+$('photo-send').onclick=async()=>{
+ const batch=photoPicks.filter(p=>p.on);if(!batch.length)return;
+ const urls=photoPicks.map(p=>p.url);photoPicks=[];$('photo-grid').replaceChildren();$('photo-box').hidden=true;
  $('photo-open').disabled=true;let sent=0,failed=0;photoBatch={total:batch.length,noticesLeft:batch.length};
  try{
-  for(const [i,file] of batch.entries()){
+  for(const [i,pick] of batch.entries()){
    if(i){  // the server takes one photo per 3 s from a phone: let the bar creep forward meanwhile
     const from=(i)/batch.length,to=(i+.5)/batch.length,t0=Date.now();
     await new Promise(r=>{const tick=()=>{const f=Math.min(1,(Date.now()-t0)/PHOTO_GAP);$('photo-open').style.setProperty('--p',(from+(to-from)*f).toFixed(3));f<1?requestAnimationFrame(tick):r();};tick();});
    }
    showPhotoProgress(i,batch.length,true);
-   try{await sendPhoto(file);sent++;haptic(10);}catch(error){failed++;photoBatch.noticesLeft--;toast(error.message,undefined,'err');}
+   try{await sendPhoto(pick);sent++;haptic(10);}catch(error){failed++;photoBatch.noticesLeft--;toast(error.message,undefined,'err');}
    showPhotoProgress(i+1,batch.length,false);
   }
-  if(failed)toast(`${sent} of ${batch.length} photos sent`,undefined,'err');
- }finally{photoBatch=null;showPhotoProgress(0,0);$('photo-open').disabled=false;$('photo-input').value='';}
+  if(failed&&batch.length>1)toast(`${sent} of ${batch.length} photos sent`,undefined,'err');
+ }finally{photoBatch=null;showPhotoProgress(0,0);$('photo-open').disabled=false;urls.forEach(u=>URL.revokeObjectURL(u));}
 };
 
 // karaoke-server: the cheers, Shout-out and Photo live in the Now singing card while a song plays. Between songs

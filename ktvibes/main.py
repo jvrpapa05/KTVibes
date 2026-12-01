@@ -6,6 +6,7 @@ import os
 import shutil
 from pathlib import Path
 import re
+import signal
 import socket
 import logging
 import time
@@ -17,8 +18,8 @@ from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocket
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
-from .queue import State, VERSION
-from . import metrics  # karaoke-server: local usage/health metrics (cache/metrics.jsonl)
+from .queue import PhotoRefused, State, VERSION
+from . import metrics, photocheck  # karaoke-server: local usage/health metrics (cache/metrics.jsonl); photo safety check
 from . import heard, lyrics, onscreen, scenery, songbook, spotify, stems, worker, youtube
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -39,14 +40,75 @@ async def lifespan(app):
     state.scenery = scenery.Scenery(CACHE / "scenery")  # karaoke-server: scenery instead of lyric videos
     metrics.record("server_start", songs=len(prepared_songs()))
     room = asyncio.create_task(room_snapshots())
+    idle = asyncio.create_task(idle_restart()) if IDLE_MINUTES > 0 else None
+    asyncio.create_task(asyncio.to_thread(photocheck.warm))  # karaoke-server: the photo safety check, loaded early
     try:
         yield
     finally:
         metrics.record("server_stop")
-        for running in (task, ahead, room):
+        for running in (task, ahead, room, *([idle] if idle else [])):
             running.cancel()
             with suppress(asyncio.CancelledError):
                 await running
+
+# karaoke-server: after an hour with nobody using the karaoke, give its memory back. The models stay loaded in the
+# GPU (~4.6 GB) and the process's RAM keeps growing after a party, and only a fresh process gives all of it back
+# (even emptied, PyTorch keeps its CUDA context). So the server restarts itself: exit code 75, which the systemd unit
+# restarts at once (RestartForceExitStatus=75). The fresh process touches the GPU only when the next song is prepared.
+# "Nobody using it": nothing on stage or in the queue, and no phone has done anything (a tap, a search, a photo) for
+# IDLE_MINUTES. The TV may stay connected. Off unless KTVIBES_IDLE_RESTART_MINUTES is set (the systemd unit sets 60).
+IDLE_MINUTES = float(os.environ.get("KTVIBES_IDLE_RESTART_MINUTES") or 0)
+IDLE_EXIT = 75
+exit_code = 0
+last_used = time.time()
+server = None  # the running uvicorn.Server (set by run())
+
+def used():
+    global last_used
+    last_used = time.time()
+
+def memory_use() -> dict:
+    """This process's RAM and reserved GPU memory in MB (gpu_mb None: it hasn't touched the GPU)."""
+    import sys
+    rss = int(open("/proc/self/statm").read().split()[1]) * os.sysconf("SC_PAGE_SIZE") // 2**20
+    torch = sys.modules.get("torch")
+    gpu = torch is not None and torch.cuda.is_available() and torch.cuda.is_initialized()
+    return {"ram_mb": rss, "gpu_mb": torch.cuda.memory_reserved() // 2**20 if gpu else None}
+
+def holding_memory() -> tuple[int, int] | None:
+    """(GPU MB, RAM MB) when this process holds the GPU or more than 1.5 GB of RAM; None when it is already lean."""
+    use = memory_use()
+    return (use["gpu_mb"] or 0, use["ram_mb"]) if use["gpu_mb"] is not None or use["ram_mb"] > 1536 else None
+
+async def idle_restart():
+    global exit_code
+    while True:
+        await asyncio.sleep(60)
+        if state.current or state.upcoming:
+            used()
+            continue
+        if time.time() - last_used < IDLE_MINUTES * 60 or not (held := holding_memory()):
+            continue
+        logging.getLogger("uvicorn.error").info("Nobody has used the karaoke for %d min: restarting to free the GPU (%d MB reserved) and RAM (%d MB)",
+                                                IDLE_MINUTES, *held)
+        metrics.record("idle_restart", minutes=IDLE_MINUTES, gpu_mb=held[0], ram_mb=held[1])
+        exit_code = IDLE_EXIT
+        # uvicorn's clean stop, without a signal: uvicorn re-raises a caught SIGTERM after stopping, which would end the
+        # process as "terminated" (143) before run() could exit with IDLE_EXIT.
+        if server is not None:
+            server.should_exit = True
+        else:
+            os.kill(os.getpid(), signal.SIGTERM)
+        return
+
+async def note_use(request: Request, call_next):
+    """karaoke-server: what counts as someone using the karaoke (see idle_restart): any change sent from a phone, and
+    searches. Polling (/api/config, /api/state), media, photos being shown and the name refresh an open remote sends
+    every 15 min (POST /api/singer) don't count, so a phone left open on a table doesn't keep the GPU busy."""
+    path = request.url.path
+    if path.startswith("/api/") and path != "/api/singer" and (request.method != "GET" or path.startswith(("/api/search", "/api/suggest"))):
+        used()
+    return await call_next(request)
 
 async def room_snapshots():
     """karaoke-server metric: every 5 minutes, how busy the room is."""
@@ -55,7 +117,8 @@ async def room_snapshots():
         now = time.time()
         metrics.record("room", phones=sum(r == "remote" for r in state.clients.values()), tv=state.player is not None,
                        sound=state.audio, queue=len(state.upcoming), playing=(state.current or {}).get("id"),
-                       singers_active=sum(now - s.get("seen", 0) < 3600 for s in state.singers.values()))
+                       singers_active=sum(now - s.get("seen", 0) < 3600 for s in state.singers.values()),
+                       **memory_use())  # karaoke-server: RAM/GPU growth over a party (the server was OOM-killed on 2026-11-29)
 
 def build() -> str:
     """Fingerprint of the files the pages load. A TV left open across an update reloads itself
@@ -68,6 +131,7 @@ def build() -> str:
     return digest.hexdigest()[:12]
 
 app = FastAPI(title="KTVibes", lifespan=lifespan)
+app.middleware("http")(note_use)  # karaoke-server: see idle_restart
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 
 @app.middleware("http")
@@ -583,6 +647,10 @@ async def photo_upload(request: Request):
     try:
         item = await state.add_photo(data, kind, unquote(request.headers.get("x-singer", "")), request.headers.get("x-device", ""),
                                      photo_date(request.headers.get("x-photo-date", "")))
+    except PhotoRefused as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except photocheck.Unavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
     return {"id": item["id"]}
@@ -626,6 +694,8 @@ async def websocket(ws: WebSocket):
                     # Text values (guide modes) pass through; State.control converts numbers itself.
                     if isinstance(message.get(field), (int, float)) and not math.isfinite(message[field]):
                         raise ValueError("Expected a finite number")
+                if role != "tv":
+                    used()  # karaoke-server: a phone doing something (see idle_restart)
                 await state.control(message, ws)
             except (ValueError, TypeError, KeyError) as exc:
                 await ws.send_json({"type": "error", "message": str(exc)})
@@ -667,7 +737,9 @@ def run():
     # karaoke-server: clean, quick stops. Open TV/phone sockets never close by themselves, so uvicorn waited until
     # systemd killed it ("Failed with result 'timeout'" on every restart). Give them 3 s, save the queue, then exit
     # without waiting for a song mid-separation in a worker thread (it is prepared again on the next start).
-    uvicorn.run(app, host="0.0.0.0", port=PORT, timeout_graceful_shutdown=3)
+    global server
+    server = uvicorn.Server(uvicorn.Config(app, host="0.0.0.0", port=PORT, timeout_graceful_shutdown=3))
+    server.run()
     state.save()
     sys.stdout.flush(); sys.stderr.flush()
-    os._exit(0)
+    os._exit(exit_code)  # karaoke-server: IDLE_EXIT after an idle restart (see idle_restart)

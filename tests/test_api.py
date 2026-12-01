@@ -34,6 +34,46 @@ class APITests(unittest.TestCase):
             item.stop()
         self.temp.cleanup()
 
+    def test_an_idle_hour_restarts_the_server_to_free_memory(self):
+        # karaoke-server: nothing on stage or queued and no phone activity for IDLE_MINUTES, while the process holds
+        # the GPU or a lot of RAM: it stops itself with exit code 75 (the systemd unit restarts it). A song on stage,
+        # or a lean process, keeps it running.
+        main = self.main
+        kills = []
+        async def no_wait(seconds):
+            if len(kills) > 3 or calls[0] > 3:
+                raise asyncio.CancelledError
+            calls[0] += 1
+        calls = [0]
+        with patch.object(main, 'IDLE_MINUTES', 60), patch.object(main.asyncio, 'sleep', no_wait), \
+             patch.object(main.os, 'kill', lambda pid, sig: kills.append(sig)), patch.object(main, 'exit_code', 0), \
+             patch.object(main, 'last_used', main.time.time() - 3700):
+            with patch.object(main, 'holding_memory', lambda: None):  # already lean: nothing to free
+                with self.assertRaises(asyncio.CancelledError):
+                    asyncio.run(main.idle_restart())
+            self.assertEqual(kills, [])
+            calls[0] = 0
+            main.state.current = {'id': 'x'}  # a song on stage counts as use
+            with patch.object(main, 'holding_memory', lambda: (4600, 9000)):
+                with self.assertRaises(asyncio.CancelledError):
+                    asyncio.run(main.idle_restart())
+                self.assertEqual(kills, [])
+                self.assertLess(main.time.time() - main.last_used, 5)
+                main.state.current = None
+                main.last_used -= 3700
+                calls[0] = 0
+                asyncio.run(main.idle_restart())
+            self.assertEqual((len(kills), main.exit_code), (1, main.IDLE_EXIT))
+
+    def test_phone_actions_count_as_use_but_polling_does_not(self):
+        main = self.main
+        main.last_used = 0
+        self.client.get('/api/config'); self.client.get('/api/state')
+        self.client.post('/api/singer', json={'name': 'Ana', 'device': 'phone-ana-1'})
+        self.assertEqual(main.last_used, 0)
+        self.client.post('/api/photo', content=b'not a photo')
+        self.assertGreater(main.last_used, 0)
+
     def test_update_pulls_only_a_clean_checkout(self):
         import subprocess
         root = Path(self.temp.name)

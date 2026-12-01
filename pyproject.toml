@@ -25,6 +25,7 @@ dependencies = [
     "librosa>=0.10",
     "rapidocr-onnxruntime>=1.4",
     "openai-whisper>=20250625",
+    "transformers>=4.45",
 ]
 
 [project.scripts]

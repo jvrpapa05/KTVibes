@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import time
 import uuid
-from . import songbook, metrics
+from . import songbook, metrics, photocheck
 
 DISPLAY = {"video_mode": ("show", "blur", "hide"), "lyric_mode": ("two", "scroll", "off"), "theme": ("default",),
            "lyric_video": ("scenery", "video"), "family": ("off", "on")}  # karaoke-server: what plays on a lyric or audio video's song (see scenery.py)  # karaoke-server: Classic theme removed (English-only users)
@@ -46,6 +46,9 @@ SHOUT_MAX = 60  # characters
 PHOTO_MAX_BYTES = 1_000_000  # phones shrink photos to ~150 KB before sending
 PHOTO_KEEP = 12 * 3600  # photos live in memory only, for the night
 PHOTO_LIMIT = 60
+
+class PhotoRefused(ValueError):
+    """karaoke-server: the safety check refused a photo (see photocheck.py)."""
 # karaoke-server: our own SemVer, hand-maintained in ktvibes/VERSION and bumped with every change (upstream's
 # version in pyproject.toml is left alone so merges stay clean). Shown faintly on the TV and the remote.
 VERSION = (Path(__file__).with_name("VERSION").read_text(encoding="utf-8").strip() if Path(__file__).with_name("VERSION").is_file() else "dev")
@@ -119,6 +122,7 @@ class State:
         self.profiles = {}  # karaoke-server: name key -> {setting: value for PROFILE}, applied on that singer's songs
         self.fun_last = {}  # karaoke-server: device -> unix time of its last shout-out or photo
         self.photos = {}  # karaoke-server: photo id -> {"data", "type", "name", "at"}; memory only, never saved
+        self.photo_check = photocheck.allowed  # karaoke-server: (allowed, score) per photo; see photocheck.py
         self.saved_at = 0.0
         self.build = ""  # fingerprint of the web app files; open pages reload when it changes
         self.lyrics_sent = {}  # TV socket -> key of the song whose lyrics it already has
@@ -532,6 +536,13 @@ class State:
         if len(data) > PHOTO_MAX_BYTES:
             raise ValueError("That photo is too big")
         self.fun_allowed(device, "photo")
+        # karaoke-server: the safety check. A refused photo is dropped here: never kept, never on the TV, and only
+        # the sender hears about it. The check runs in a thread so the room never waits.
+        ok, score = await asyncio.to_thread(self.photo_check, data)
+        if not ok:
+            metrics.record("photo_blocked", singer=name, score=round(score, 3))  # never the photo itself
+            logging.getLogger("uvicorn.error").info("Photo from %s refused by the safety check (score %.3f)", name, score)
+            raise PhotoRefused("Not shown: failed the party-safe check")
         now = time.time()
         self.photos = {k: v for k, v in self.photos.items() if now - v["at"] < PHOTO_KEEP}
         while len(self.photos) >= PHOTO_LIMIT:

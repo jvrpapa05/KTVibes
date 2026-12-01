@@ -362,3 +362,13 @@ body.sheet-open .toast.on{transform:translate(-50%,0)}
 .song-suggestion .ss-text{display:flex;flex-direction:column;min-width:0}
 .song-suggestion .ss-text b,.song-suggestion .ss-text small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .song-suggestion .ss-text small{color:var(--muted);font-size:12px}
+/* karaoke-server: photos are previewed and confirmed before they go to the TV */
+.photo-card{max-height:92vh;overflow:auto}
+.photo-grid{display:grid;grid-template-columns:repeat(var(--cols,2),1fr);gap:8px;margin:2px 0 4px}
+.photo-pick,.name-card .photo-pick{position:relative;aspect-ratio:1;width:100%;margin:0;padding:0;border-radius:14px;overflow:hidden;background:#000;border:3px solid var(--lime);box-shadow:none}
+.photo-pick img{width:100%;height:100%;object-fit:cover;display:block}
+.photo-pick::after{content:'✓';position:absolute;top:6px;right:6px;display:grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--lime);color:#1a2215;font-weight:800;font-size:14px}
+.name-card .photo-pick[aria-pressed="false"]{border-color:var(--line);background:#000}
+.photo-pick[aria-pressed="false"] img{opacity:.25;filter:grayscale(1)}
+.photo-pick[aria-pressed="false"]::after{content:'Left out';width:auto;padding:0 8px;border-radius:999px;background:#000c;color:var(--muted);font-size:11px;font-weight:600}
+.photo-grid .photo-wait{grid-column:1/-1;padding:28px 0;text-align:center;color:var(--muted)}
