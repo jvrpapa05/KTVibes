@@ -69,7 +69,9 @@ function saved(){try{return JSON.parse(localStorage.getItem(SETTINGS))||{};}catc
 function remember(s){try{localStorage.setItem(SETTINGS,JSON.stringify(Object.fromEntries(SETTING_KEYS.map(k=>[k,s[k]]))));}catch{}}
 function restore(s){const mine=saved();for(const action of SETTING_KEYS){const value=mine[action];if(value!==undefined&&value!==s[action])send({action,value});}}
 api('/api/config').then(c=>$('remote-url').textContent=$('sticker-url').textContent=c.remote_url).catch(e=>error(e.message));
+let hiChecked=false;  // karaoke-server: the 4K check runs once per page load
 function render(next){
+ if(!hiChecked){hiChecked=true;checkHi();}
  state=next;noteCovers(state);if(state.version)$('app-version').textContent=`v${state.version}`;showPhones(state.phones);showAfter(state);if(restoring){restoring=false;restore(state);}else remember(state);if(state.guide!==guide){if(guide!==undefined)showGuideBadge(state.guide);guide=state.guide;document.body.dataset.guide=guide;}showChanges(state);showQueueChange(state);showPaused(state);document.body.style.setProperty('--lyric-scale',state.lyric_scale??1);document.body.dataset.video=state.current?.onscreen_lyrics?'show':(state.video_mode||'show');document.body.dataset.onscreen=state.current?.onscreen_lyrics?'yes':'no';document.body.dataset.lyrics=state.lyric_mode||'two';document.body.dataset.theme=state.theme||'default';for(const b of document.querySelectorAll('[data-theme-pick]'))b.setAttribute('aria-pressed',b.dataset.themePick===document.body.dataset.theme);showClassicBar(state);showSpecs(state);showBoot();roomClock();serverSkew=state.server_time-Date.now()/1000;$('tv-play').classList.toggle('paused',!state.playing);$('tv-play').setAttribute('aria-label',state.playing?'Pause':'Play');$('tv-guide').textContent=GUIDE_BADGES[state.guide]?.[0]??'Aa';$('tv-guide').hidden=(state.guides||[]).length<2;syncRanges();applyGain();
  const queued=state.upcoming.filter(i=>i.status!=='error');
  // karaoke-server: rebuild only when what it shows changes (a rebuild restarts the scrolling of long titles),
@@ -686,7 +688,22 @@ setInterval(()=>{
 const PREFER_30='karaoke.prefer30fps';
 const prefer30=()=>{try{return localStorage.getItem(PREFER_30)==='1';}catch{return false;}};
 let fpsWatch=null;
-function videoFile(item){return `/media/${item.id}/${item.video_30&&prefer30()?'video-30.mp4':'video.mp4'}`;}
+// karaoke-server: 4K copies (video-hi.mp4, AV1 or VP9) for songs that exist in 4K. This TV says which 4K codecs it
+// decodes smoothly in hardware; the server fetches copies only in those. On the LAN the TV plays them; on the public
+// name the 1080p video (4K is ~12-17 Mbit/s, more than the tunnel carries). If the 4K copy drops more than 10% of its
+// frames, the TV switches to the 1080p video at the same spot and remembers to stay on 1080p.
+const NO_HI='karaoke.no4k';
+const noHi=()=>{try{return localStorage.getItem(NO_HI)==='1';}catch{return false;}};
+let hiCodecs=[];
+async function checkHi(){
+ const probe=async(contentType,bitrate)=>{try{const r=await navigator.mediaCapabilities.decodingInfo({type:'file',video:{contentType,width:3840,height:2160,bitrate,framerate:30}});return r.supported&&r.smooth&&r.powerEfficient;}catch{return false;}};
+ if(!navigator.mediaCapabilities)return;
+ const [av1,vp9]=await Promise.all([probe('video/mp4; codecs="av01.0.12M.08"',13e6),probe('video/mp4; codecs="vp09.00.50.08"',18e6)]);
+ hiCodecs=[...(av1?['av1']:[]),...(vp9?['vp9']:[])];
+ send({action:'tv_event',value:{kind:'codecs',av1,vp9}});
+}
+const playsHi=item=>!PUBLIC_ROUTE&&!!item.video_hi&&hiCodecs.includes(item.video_hi==='av01'?'av1':'vp9')&&!noHi();
+function videoFile(item){return `/media/${item.id}/${playsHi(item)?'video-hi.mp4':item.video_30&&prefer30()?'video-30.mp4':'video.mp4'}`;}
 // karaoke-server: on the public name, the next song's video starts loading in the last minute of the current song (the
 // worker keeps 8 MB of it), so it plays at once instead of stalling while the song has already begun.
 let warmedKey=null;
@@ -710,7 +727,7 @@ setInterval(()=>{
  console.info(`Scenery dropped ${Math.round(100*dropped/total)}% of frames: switched to the 720p copy`);
  send({action:'tv_event',value:{kind:'scenery_lite',song:state.current.id,dropped_pct:Math.round(100*dropped/total)}});
 },1000);
-function watchFps(item){fpsWatch=item.video_30&&!prefer30()?{key:item.key,id:item.id,base:null}:null;}
+function watchFps(item){fpsWatch=playsHi(item)?{key:item.key,id:item.id,base:null,hi:true}:item.video_30&&!prefer30()?{key:item.key,id:item.id,base:null}:null;}
 setInterval(()=>{
  const w=fpsWatch;if(!w||state?.current?.key!==w.key||video.paused||!video.getVideoPlaybackQuality)return;
  const q=video.getVideoPlaybackQuality();
@@ -718,7 +735,15 @@ setInterval(()=>{
  const dropped=q.droppedVideoFrames-w.base.d,total=q.totalVideoFrames-w.base.t;
  if(total<90)return;  // ~3 s of video before judging
  fpsWatch=null;
- if(dropped/total<=.1)return;  // this screen copes: keep 60 fps
+ if(dropped/total<=.1)return;  // this screen copes: keep 60 fps (or 4K)
+ if(w.hi){
+  try{localStorage.setItem(NO_HI,'1');}catch{}
+  const at=music.currentTime;video.src=`/media/${w.id}/video.mp4`;video.load();
+  video.addEventListener('loadedmetadata',()=>{video.currentTime=music.currentTime||at;},{once:true});
+  console.info(`4K video dropped ${Math.round(100*dropped/total)}% of frames: switched to 1080p`);
+  send({action:'tv_event',value:{kind:'hi_fallback',song:w.id,dropped_pct:Math.round(100*dropped/total)}});
+  return;
+ }
  try{localStorage.setItem(PREFER_30,'1');}catch{}
  const at=music.currentTime;video.src=`/media/${w.id}/video-30.mp4`;video.load();
  video.addEventListener('loadedmetadata',()=>{video.currentTime=music.currentTime||at;},{once:true});

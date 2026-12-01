@@ -477,6 +477,47 @@ b'\xff\xd8\xff' + b'0' * 100, 'image/jpeg', 'Vince', 'phone-v')
         await state.control({'action': 'hide', 'id': shout['id']})
         self.assertEqual(sent[-1], (tv, {'type': 'hide', 'id': shout['id']}))
 
+    async def test_the_tv_says_which_4k_codecs_it_plays_and_it_is_remembered(self):
+        # karaoke-server: only the TV's report counts (not a phone's), unknown codecs are dropped, and it survives a restart
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'queue.json'
+            state = State(); state.restore(path, seed=lambda: {})
+            tv = object(); state.player = tv
+            await state.control({'action': 'tv_event', 'value': {'kind': 'codecs', 'av1': True, 'vp9': False, 'h266': True}}, 'phone')
+            self.assertEqual(state.tv_codecs, [])
+            await state.control({'action': 'tv_event', 'value': {'kind': 'codecs', 'av1': True, 'vp9': True}}, tv)
+            self.assertEqual(state.tv_codecs, ['av1', 'vp9'])
+            again = State(); again.restore(path, seed=lambda: {})
+            self.assertEqual(again.tv_codecs, ['av1', 'vp9'])
+
+    def test_4k_copies_stay_within_their_budget_least_recently_played_first(self):
+        # karaoke-server: worker.make_room deletes the 4K copies played longest ago (never one still needed), and the
+        # song's meta forgets it; video.mp4 is never touched
+        from unittest.mock import patch
+        from ktvibes import worker
+        with tempfile.TemporaryDirectory() as temp:
+            cache = Path(temp)
+            for vid in ('aaaaaaaaaaa', 'bbbbbbbbbbb', 'ccccccccccc'):
+                (cache / vid).mkdir(); (cache / vid / 'video-hi.mp4').write_bytes(b'x' * 400); (cache / vid / 'video.mp4').write_bytes(b'v')
+                worker.save_meta(cache / vid, {'video_hi': 'av01'})
+            state = State(); state.played = {'aaaaaaaaaaa': 100, 'bbbbbbbbbbb': 300, 'ccccccccccc': 200}
+            with patch.object(worker, 'HI_BUDGET', 1000), patch.object(worker, 'HI_GUESS', 300), patch.object(worker, 'HI_MIN_FREE', 0):
+                self.assertTrue(worker.make_room(state, cache, keep={'aaaaaaaaaaa'}))  # 1200 + 300 > 1000: two must go
+            left = sorted(p.parent.name for p in cache.glob('*/video-hi.mp4'))
+            self.assertEqual(left, ['aaaaaaaaaaa'])                          # kept (needed), though played longest ago
+            self.assertNotIn('video_hi', worker.load_meta(cache / 'ccccccccccc'))
+            self.assertTrue((cache / 'ccccccccccc' / 'video.mp4').is_file())
+            with patch.object(worker, 'HI_BUDGET', 500), patch.object(worker, 'HI_GUESS', 300), patch.object(worker, 'HI_MIN_FREE', 0):
+                self.assertFalse(worker.make_room(state, cache, keep={'aaaaaaaaaaa'}))  # only a needed copy is left: no room
+
+    def test_no_4k_download_without_a_codec_or_when_turned_off(self):
+        from unittest.mock import patch
+        from ktvibes import youtube
+        with tempfile.TemporaryDirectory() as temp:
+            self.assertIsNone(youtube.download_hi('aaaaaaaaaaa', Path(temp), []))
+            with patch.object(youtube, 'HI_HEIGHT', 1080):
+                self.assertIsNone(youtube.download_hi('aaaaaaaaaaa', Path(temp), ['av1']))
+
     async def test_a_photo_the_safety_check_refuses_never_reaches_the_tv(self):
         # karaoke-server: refused photos are dropped (not kept), the TV and other phones hear nothing, and the
         # sender gets a plain refusal. A check that can't run refuses too (fails closed).

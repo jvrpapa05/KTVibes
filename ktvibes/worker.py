@@ -2,6 +2,8 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -313,6 +315,79 @@ async def prefetch(state, cache: Path):
                 log.warning("Prefetch failed for %s; it will be downloaded when its turn comes", item["id"], exc_info=True)
                 metrics.record("prefetch_failed", song=item["id"], error=str(sys.exc_info()[1])[-300:])
 
+# karaoke-server: 4K copies (youtube.download_hi) for the song on stage and the next few, once the TV has reported which
+# 4K codecs it plays smoothly. One at a time, after the song is ready (a song never waits for its 4K copy; the TV picks
+# it up from the next start). They take disk (a 4-minute 4K song is ~400 MB), so they live within HI_BUDGET and leave
+# HI_MIN_FREE free: the least recently played copies go first (video.mp4 always stays, so nothing is lost).
+HI_AHEAD = 4
+HI_PAUSE = 15
+HI_BUDGET = float(os.environ.get("KTVIBES_HI_BUDGET_GB", 20)) * 1e9
+HI_MIN_FREE = 15e9
+HI_GUESS = 600e6  # room to make before a download, bigger than most 4K songs
+hi_failed = {}  # video id -> time of a failed download (retried after an hour)
+
+def load_meta(folder: Path) -> dict:
+    try:
+        return json.loads((folder / "meta.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+def make_room(state, cache: Path, keep: set) -> bool:
+    """Delete least recently played 4K copies until one more fits; False if it can't (all needed, or the disk is full)."""
+    copies = [(state.played.get(p.parent.name, p.stat().st_mtime), p) for p in cache.glob("*/video-hi.mp4")]
+    total = sum(p.stat().st_size for _, p in copies)
+    for _, path in sorted(copies):
+        if total + HI_GUESS <= HI_BUDGET and shutil.disk_usage(cache).free - HI_GUESS >= HI_MIN_FREE:
+            return True
+        if path.parent.name in keep:
+            continue
+        total -= path.stat().st_size
+        path.unlink(missing_ok=True)
+        meta = load_meta(path.parent); meta.pop("video_hi", None); save_meta(path.parent, meta)
+        log.info("Removed the 4K copy of %s to make room", path.parent.name)
+    return total + HI_GUESS <= HI_BUDGET and shutil.disk_usage(cache).free - HI_GUESS >= HI_MIN_FREE
+
+async def hi_videos(state, cache: Path):
+    while True:
+        await asyncio.sleep(HI_PAUSE)
+        codecs = list(state.tv_codecs)
+        if not codecs or youtube.HI_HEIGHT <= 1080:
+            continue
+        items = [i for i in [state.current, *state.upcoming[:HI_AHEAD]] if i and i.get("status") == "ready" and i.get("video")]
+        for item in items:
+            if item.get("video_hi") or item.get("onscreen_lyrics"):
+                continue
+            if item.get("scenery_ok") and state.lyric_video == "scenery":
+                continue  # a lyric video: the TV shows scenery instead
+            folder = cache / item["id"]
+            meta = load_meta(folder)
+            if meta.get("video_hi") and (folder / "video-hi.mp4").is_file():
+                item["video_hi"] = meta["video_hi"]; await state.broadcast(); continue
+            if meta.get("video_hi_none") == sorted(codecs) or time.time() - hi_failed.get(item["id"], 0) < 3600:
+                continue  # YouTube has nothing above 1080p in these codecs, or it just failed
+            if not make_room(state, cache, {i["id"] for i in items}):
+                break
+            started = time.monotonic()
+            try:
+                codec = await asyncio.to_thread(youtube.download_hi, item["id"], folder, codecs)
+            except Exception as exc:
+                hi_failed[item["id"]] = time.time()
+                log.warning("4K copy of %s failed: %s", item["id"], youtube.explain(exc))
+                metrics.record("video_hi_failed", song=item["id"], error=youtube.explain(exc)[-200:])
+                break
+            meta = load_meta(folder)
+            if codec:
+                meta["video_hi"] = item["video_hi"] = codec
+                meta.pop("video_hi_none", None)
+                size = (folder / "video-hi.mp4").stat().st_size
+                log.info("4K copy of %s ready (%s, %d MB, %.0f s)", item["id"], codec, size // 2**20, time.monotonic() - started)
+                metrics.record("video_hi", song=item["id"], codec=codec, mb=size // 2**20, seconds=round(time.monotonic() - started))
+            else:
+                meta["video_hi_none"] = sorted(codecs)
+            save_meta(folder, meta)
+            await state.broadcast()
+            break  # one download per pass
+
 async def run(state, cache: Path):
     while True:
         state.wake.clear()
@@ -381,6 +456,7 @@ async def run(state, cache: Path):
                 item["video_warning"] = warning
             item["video"] = (folder / "video.mp4").is_file()
             item["video_30"] = (folder / "video-30.mp4").is_file()  # karaoke-server: 30 fps fallback for 60 fps videos
+            item["video_hi"] = meta.get("video_hi") if (folder / "video-hi.mp4").is_file() else None  # karaoke-server: 4K copy
             item["duration"] = sf.info(stems.path(folder, "no_vocals")).duration
             # Where the song stops, before any trailing silence: Classic scores it there. Remembered per stem
             # file, and left unset (the TV waits for the file's end) if a stem can't be read.

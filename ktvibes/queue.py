@@ -101,6 +101,7 @@ class State:
         self.lyric_scale = 1.0  # karaoke-server: 100% by default (user, 2026-12-01; upstream 1.5)
         self.video_mode = "show"  # show | blur | hide: blur suits lyric videos, whose own lyrics clash
         self.lyric_video = "scenery"  # karaoke-server: scenery | video, for songs whose video is a lyric video or audio upload
+        self.tv_codecs = []  # karaoke-server: 4K codecs the TV plays smoothly in hardware ("av1", "vp9"); 4K copies follow it
         self.family = "off"  # karaoke-server: Family-friendly mode: songs Spotify marks explicit are left out (user, 2026-11-26)
         self.scenery = None  # karaoke-server: scenery.Scenery, set at startup
         self.lyric_mode = "two"  # two (classic two-line KTV) | scroll | off
@@ -258,6 +259,7 @@ class State:
         self.profiles = saved["profiles"] if isinstance(saved.get("profiles"), dict) else {}
         self.lyric_video = saved.get("lyric_video") if saved.get("lyric_video") in DISPLAY["lyric_video"] else "scenery"
         self.family = saved.get("family") if saved.get("family") in DISPLAY["family"] else "off"
+        self.tv_codecs = [c for c in saved.get("tv_codecs") or [] if c in ("av1", "vp9")]  # karaoke-server: see tv_event "codecs"
         self.room_ends = float(saved["room_ends"]) if self.theme == "classic" and isinstance(saved.get("room_ends"), (int, float)) else None
         entries = saved.get("upcoming", [])
         if saved.get("current"):
@@ -277,7 +279,7 @@ class State:
         brief = lambda i: {"id": i["id"], "artist": i["artist"], "title": i["title"], "singer": i.get("singer", ""), "device": self.owners.get(i["key"], "")}
         data = {"current": self.current and {**brief(self.current), "position": self.position},
                 "upcoming": [brief(i) for i in self.upcoming if i["status"] != "error"], "played": self.played,
-                "theme": self.theme, "room_ends": self.room_ends, "singers": self.singers, "profiles": self.profiles, "lyric_video": self.lyric_video, "family": self.family}
+                "theme": self.theme, "room_ends": self.room_ends, "singers": self.singers, "profiles": self.profiles, "lyric_video": self.lyric_video, "family": self.family, "tv_codecs": self.tv_codecs}
         temporary = self.path.with_suffix(".tmp")
         temporary.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         temporary.replace(self.path)
@@ -566,6 +568,13 @@ class State:
         if action == "tv_event":
             # karaoke-server: things the TV decides by itself (e.g. switching a 60 fps video to its 30 fps copy)
             value = message.get("value")
+            if sender is self.player and isinstance(value, dict) and value.get("kind") == "codecs":
+                # which 4K codecs this TV decodes smoothly in hardware: worker.hi_videos fetches 4K copies only for those
+                codecs = [c for c in ("av1", "vp9") if value.get(c) is True]
+                if codecs != self.tv_codecs:
+                    self.tv_codecs = codecs
+                    logging.getLogger("uvicorn.error").info("TV plays 4K in: %s", ", ".join(codecs) or "nothing")
+                    self.save()
             if sender is self.player and isinstance(value, dict):
                 metrics.record("tv_" + str(value.get("kind", "event"))[:30], **{k: v for k, v in value.items() if k != "kind" and isinstance(v, (int, float, str, bool))})
             return

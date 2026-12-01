@@ -35,6 +35,7 @@ async def lifespan(app):
     state.restore(CACHE / "queue.json", seed=lambda: {id: meta["prepared"] for id, meta in prepared_songs().items()})
     task = asyncio.create_task(worker.run(state, CACHE))
     ahead = asyncio.create_task(worker.prefetch(state, CACHE))  # karaoke-server: download the next songs early
+    hi = asyncio.create_task(worker.hi_videos(state, CACHE))  # karaoke-server: 4K copies for a TV that can show them
     metrics.setup(CACHE, VERSION)
     lyrics.set_lrclib_cache(CACHE / "lrclib")  # karaoke-server: LRCLIB answers kept on disk (see lyrics.lrclib)
     state.scenery = scenery.Scenery(CACHE / "scenery")  # karaoke-server: scenery instead of lyric videos
@@ -46,7 +47,7 @@ async def lifespan(app):
         yield
     finally:
         metrics.record("server_stop")
-        for running in (task, ahead, room, *([idle] if idle else [])):
+        for running in (task, ahead, hi, room, *([idle] if idle else [])):
             running.cancel()
             with suppress(asyncio.CancelledError):
                 await running
@@ -605,10 +606,10 @@ async def scenery_film(name: str):
 @app.get("/media/{video_id}/{filename}")
 async def media(video_id: str, filename: str):
     """Stems are requested by name (vocals, no_vocals) and served in whichever format is cached."""
-    if not youtube.ID.fullmatch(video_id) or filename not in (*stems.NAMES, "video.mp4", "video-30.mp4"):
+    if not youtube.ID.fullmatch(video_id) or filename not in (*stems.NAMES, "video.mp4", "video-30.mp4", "video-hi.mp4"):
         raise HTTPException(404)
     folder = CACHE / video_id
-    path = folder / filename if filename.endswith(".mp4") else stems.path(folder, filename)  # karaoke-server: + video-30.mp4
+    path = folder / filename if filename.endswith(".mp4") else stems.path(folder, filename)  # karaoke-server: + video-30/-hi.mp4
     if not path or not path.is_file():
         raise HTTPException(404)
     types = {".mp4": "video/mp4", ".opus": "audio/ogg", ".flac": "audio/flac", ".wav": "audio/wav"}

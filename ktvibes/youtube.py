@@ -341,6 +341,41 @@ def download_video(video_id: str, directory: Path, progress=None) -> None:
     source.unlink(missing_ok=True)
     make_30fps(directory)
 
+# karaoke-server: a 4K (or 1440p) copy for a TV that can show it (user, 2026-12-01: the 55" TV looked short of pixels at
+# 1080p). YouTube serves H.264 only up to 1080p; above that only AV1 or VP9, so this copy is an extra file, video-hi.mp4,
+# in the codec the TV reported it decodes smoothly in hardware (AV1 preferred: about 30% smaller for the same picture).
+# At most 30 fps (this TV drops frames on 1080p at 60). video.mp4 stays, for every other screen and as the fallback.
+HI_HEIGHT = int(os.environ.get("KTVIBES_HI_HEIGHT", 2160))  # 0: no 4K copies
+
+def download_hi(video_id: str, directory: Path, codecs) -> str | None:
+    """Fetch video-hi.mp4; returns its codec ("av01" or "vp09"), or None when YouTube has nothing above 1080p in the
+    codecs given ("av1", "vp9")."""
+    import yt_dlp
+    if not ID.fullmatch(video_id):
+        raise ValueError("Invalid YouTube ID")
+    size = f"[height>1080][height<={HI_HEIGHT}][fps<=30]"
+    picks = ([f"bestvideo{size}[vcodec^=av01]"] if "av1" in codecs else []) + \
+            ([f"bestvideo{size}[vcodec^=vp09]", f"bestvideo{size}[vcodec=vp9]"] if "vp9" in codecs else [])
+    if HI_HEIGHT <= 1080 or not picks:
+        return None
+    for old in directory.glob("video-hi-source.*"):
+        old.unlink()
+    try:
+        info = _extract({**base_options(), "format": "/".join(picks), "format_sort": ["res", "fps", "tbr"],
+                         "outtmpl": str(directory / "video-hi-source.%(ext)s"), "noplaylist": True, "quiet": True,
+                         "noprogress": True, "socket_timeout": 30}, video_id, None)
+    except yt_dlp.utils.DownloadError as error:
+        if "Requested format is not available" in str(error):
+            return None
+        raise
+    source = next(directory.glob("video-hi-source.*"))
+    temporary = directory / "video-hi.tmp.mp4"
+    subprocess.run(["nice", "-n", "10", "ffmpeg", "-nostdin", "-y", "-i", str(source), "-map", "0:v:0", "-an",
+                    "-c:v", "copy", "-movflags", "+faststart", str(temporary)], check=True, capture_output=True)
+    temporary.replace(directory / "video-hi.mp4")
+    source.unlink(missing_ok=True)
+    return "av01" if str(info.get("vcodec", "")).startswith("av01") else "vp09"
+
 # karaoke-server: a 60 fps video stays as downloaded (the best source), and gets a 30 fps copy at the same
 # resolution, video-30.mp4, made at low CPU priority. A TV that drops frames on the original switches to the copy.
 def video_fps(path: Path) -> float:

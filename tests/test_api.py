@@ -207,6 +207,8 @@ class APITests(unittest.TestCase):
         self.assertEqual(response.content, b'2345')
         self.assertEqual(response.headers['content-type'], 'video/mp4')
         self.assertEqual(self.client.get('/media/abcdefghijk/meta.json').status_code, 404)
+        (folder / 'video-hi.mp4').write_bytes(b'4K4K4K')  # karaoke-server: the 4K copy
+        self.assertEqual(self.client.get('/media/abcdefghijk/video-hi.mp4').content, b'4K4K4K')
         (folder / 'vocals.flac').write_bytes(b'fLaC')
         self.assertEqual(self.client.get('/media/abcdefghijk/vocals').headers['content-type'], 'audio/flac')
         (folder / 'vocals.opus').write_bytes(b'OggS')

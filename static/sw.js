@@ -35,7 +35,7 @@ self.addEventListener('fetch', event => {
   const request = event.request;
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
-  if (url.origin !== location.origin || !/^\/(media\/[^/]+\/video(-30)?\.mp4|scenery\/[^/]+\.mp4)$/.test(url.pathname)) return;
+  if (url.origin !== location.origin || !/^\/(media\/[^/]+\/video(-30|-hi)?\.mp4|scenery\/[^/]+\.mp4)$/.test(url.pathname)) return;
   const range = /^bytes=(\d+)-(\d*)$/.exec(request.headers.get('range') || '');
   if (!range) return;
   event.respondWith(answer(url.href, Number(range[1]), range[2] === '' ? null : Number(range[2])).catch(() => fetch(request)));
