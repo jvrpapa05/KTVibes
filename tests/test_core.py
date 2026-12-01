@@ -505,13 +505,17 @@ b'\xff\xd8\xff' + b'0' * 100, 'image/jpeg', 'Vince', 'phone-v')
         import io
         from PIL import Image, ImageDraw
         from ktvibes import photocheck
-        snapshot = photocheck.MODELS_DIR / 'hf' / 'models--Falconsai--nsfw_image_detection' / 'snapshots' / photocheck.REVISION
+        snapshot = photocheck.MODELS_DIR / 'hf' / ('models--' + photocheck.REPO.replace('/', '--')) / 'snapshots' / photocheck.REVISION
         if not (snapshot / 'model.safetensors').exists():
             self.skipTest('photo check model not downloaded')
         picture = Image.new('RGB', (640, 480), (40, 90, 160))
         ImageDraw.Draw(picture).ellipse((200, 120, 440, 360), fill=(250, 210, 60))  # a sun in a blue sky
         out = io.BytesIO(); picture.save(out, 'JPEG')
-        self.assertLess(photocheck.nsfw_score(out.getvalue()), 0.2)
+        scores = photocheck.levels(out.getvalue())
+        self.assertLess(scores['low'], 0.2)                                   # nothing suggestive about it
+        self.assertAlmostEqual(scores['neutral'] + scores['low'], 1, places=4)  # 'low' means low or worse
+        self.assertGreaterEqual(scores['low'], scores['medium'])
+        self.assertEqual(photocheck.LEVEL, 'low')                             # suggestive photos are refused too
         with self.assertRaisesRegex(ValueError, "couldn't be read"):
             photocheck.nsfw_score(b'\xff\xd8\xffnot really a jpeg')
 
