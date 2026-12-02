@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import time
 import uuid
-from . import songbook, metrics, photocheck
+from . import songbook, metrics, photocheck, melody
 
 DISPLAY = {"video_mode": ("show", "blur", "hide"), "lyric_mode": ("two", "scroll", "off"), "theme": ("default",),
            "lyric_video": ("scenery", "video"), "family": ("off", "on")}  # karaoke-server: what plays on a lyric or audio video's song (see scenery.py)  # karaoke-server: Classic theme removed (English-only users)
@@ -76,6 +76,9 @@ VOTE_AFTER = 20  # (the TV's tally) seconds into the next song
 VOTE_KEEP = 2 * 3600  # at most this long, even if the next song never ends (normally a song's question closes when the next one ends)
 VOTE_MIN_PLAYED = float(os.environ.get("KTVIBES_VOTE_MIN_PLAYED", 30))  # tests set it lower
 VOTE_WHY = ("early", "late", "words")
+SCORE_KEEP = 60  # karaoke-server: seconds a phone-mic score stays in the state (TV and phones show it)
+SCORE_SHOW = 6  # karaoke-server: the breather lasts at least this long after a score arrives, so the TV shows it
+LIVE_MIC = os.environ.get("KTVIBES_LIVE_MIC", "on").strip().lower() not in ("off", "0", "no", "false")  # experimental
 SCORE_HOLD = 5  # Classic: the score shows this long when a song is sung to the end, before the 예약곡 board
 ROOM_MINUTES = 30  # a Classic room starts with this much singing time
 
@@ -111,6 +114,7 @@ class State:
         self.key = 0  # pitch shift in semitones, -6..+6
         self.seek_id = 0
         self.position = 0.0
+        self.position_at = 0.0  # karaoke-server: server time of the TV's last position report (phones extrapolate from it)
         self.transition_until = 0.0
         self.wake = asyncio.Event()
         self.revision = 0
@@ -131,6 +135,9 @@ class State:
         self.vote = None  # karaoke-server: the open "lyrics in sync?" vote (see VOTE_WAIT)
         self.paused_by = ""  # karaoke-server: who paused the song (shown on the TV while paused)
         self.owners = {}  # karaoke-server: queue item key -> device of the phone that queued it (never sent to phones)
+        self.last_sung = None  # karaoke-server: the song that just left the stage {key, singer, title, at}, for its score
+        self.score = None  # karaoke-server (experimental): the last phone-mic score {key, singer, title, value, at}
+        self.mic_phones = {}  # karaoke-server (experimental): device -> the phone socket streaming its live mic
 
     def guides(self):
         """Guide modes with something to show for the current song (all of them when idle)."""
@@ -147,12 +154,14 @@ class State:
         """Lyrics are large and only the TV draws them, so broadcasts leave them out (see broadcast)."""
         brief = lambda item: item if lyrics or item is None else {k: v for k, v in item.items() if k != "lyrics"}
         return {"current": brief(self.current), "upcoming": [brief(i) for i in self.upcoming], "playing": self.playing,
-                "offset": self.offset, "vocal": self.vocal, "music": self.music, "guide": self.guide, "guides": self.guides(), "lyric_scale": self.lyric_scale, "video_mode": self.video_mode, "lyric_mode": self.lyric_mode, "lyric_video": self.lyric_video, "family": self.family, "theme": self.theme, "room_ends": self.room_ends, "time_up": self.time_up(), "profiles": self.profiles, "defaults": DEFAULTS, "speed": self.speed, "key": self.key, "seek_id": self.seek_id, "position": self.position,
+                "offset": self.offset, "vocal": self.vocal, "music": self.music, "guide": self.guide, "guides": self.guides(), "lyric_scale": self.lyric_scale, "video_mode": self.video_mode, "lyric_mode": self.lyric_mode, "lyric_video": self.lyric_video, "family": self.family, "theme": self.theme, "room_ends": self.room_ends, "time_up": self.time_up(), "profiles": self.profiles, "defaults": DEFAULTS, "speed": self.speed, "key": self.key, "seek_id": self.seek_id, "position": self.position, "position_at": self.position_at,
                 "transition_until": self.transition_until, "server_time": time.time(),
                 "player_connected": self.player is not None, "player_audio": self.player is not None and self.audio,
                 "revision": self.revision, "build": self.build, "version": VERSION, "phones": sum(role == "remote" for role in self.clients.values()),
                 "lyrics_applying": {k: {"version": v["version"], "started": v["started"]} for k, v in self.lyrics_applying.items()},
-                "vote": self.vote_summary(), "paused_by": self.paused_by if not self.playing else ""}
+                "vote": self.vote_summary(), "paused_by": self.paused_by if not self.playing else "",
+                "sing": {"score": melody.ENABLED, "mic": LIVE_MIC},
+                "score": self.score if self.score and time.time() - self.score["at"] < SCORE_KEEP else None}
 
     # karaoke-server: the lyrics vote ------------------------------------------------------------------------------
     def vote_voters(self):
@@ -336,6 +345,7 @@ class State:
     def advance(self, scored=False):
         self.current = None
         self.position = 0
+        self.position_at = time.time()
         self.offset = 0
         # Tempo and key suit one singer and one song, so each song starts as recorded.
         # (karaoke-server: promote() then applies the next singer's saved profile, if any.)
@@ -354,6 +364,7 @@ class State:
                 self.upcoming.remove(candidate)
                 self.current = candidate
                 self.position = candidate.pop("resume", 0)
+                self.position_at = time.time()
                 self.played[candidate["id"]] = time.time()
                 if len(self.played) > HISTORY:
                     self.played = dict(sorted(self.played.items(), key=lambda p: p[1])[-HISTORY:])
@@ -523,6 +534,55 @@ class State:
             raise ValueError(f"Wait {int(wait) + 1} s before sending another")
         self.fun_last[key] = now
 
+    # karaoke-server (experimental, 2026-12-02): phone-mic scoring and the live mic ------------------------------------
+    def song_of(self, key):
+        """The song on stage or the one that just left it, by queue key (a score arrives as the song ends)."""
+        if self.current and self.current["key"] == key:
+            return {"key": key, "id": self.current["id"], "singer": self.current.get("singer", ""), "title": self.current["title"]}
+        if self.last_sung and self.last_sung["key"] == key and time.time() - self.last_sung["at"] < 120:
+            return self.last_sung
+        return None
+
+    async def take_score(self, message):
+        """A singer's phone scored their song (static/sing.js): only the singer's own phone, once per song."""
+        if not melody.ENABLED:
+            return
+        name = self.sender_name(message.get("singer"), message.get("device"))
+        song = self.song_of(str(message.get("key") or ""))
+        if not song or str(song["singer"]).casefold() != name.casefold():
+            raise ValueError("Only the singer's own phone scores a song")
+        if self.score and self.score["key"] == song["key"]:
+            return
+        value = int(max(0, min(100, round(number(message.get("value"))))))
+        details = {k: round(max(0.0, min(1.0, number(message.get(k, 0)))), 3) for k in ("pitch", "sung")}
+        now = time.time()
+        self.score = {"key": song["key"], "singer": name, "title": song["title"], "value": value, "at": now, **details}
+        metrics.record("score", song=song["id"], title=song["title"], singer=name, value=value, **details)
+        logging.getLogger("uvicorn.error").info("Score for %s (%s): %d %s", name, song["title"], value, details)
+        if self.transition_until > now:  # between songs: hold the countdown so the TV shows it
+            self.transition_until = max(self.transition_until, now + SCORE_SHOW)
+        await self.broadcast(persist=False)
+
+    async def relay_mic(self, message, sender):
+        """The live mic's WebRTC handshake: the singer's phone and the TV exchange offers, answers and candidates through
+        the server; the sound itself goes straight from phone to TV. Only the singer of the song on stage."""
+        data = message.get("data")
+        if not LIVE_MIC or not isinstance(data, dict) or len(json.dumps(data)) > 20000:
+            return
+        if sender is self.player:
+            ws = self.mic_phones.get(str(message.get("device") or ""))
+            if ws is not None:
+                await self.send(ws, {"type": "mic", "data": data})
+            return
+        name = self.sender_name(message.get("singer"), message.get("device"))
+        if not self.current or str(self.current.get("singer", "")).casefold() != name.casefold():
+            raise ValueError("The live mic is for the singer of the song on stage")
+        self.mic_phones = {d: w for d, w in self.mic_phones.items() if w in self.clients}
+        self.mic_phones[str(message["device"])] = sender
+        if self.player is None:
+            raise ValueError("The TV isn't connected")
+        await self.send(self.player, {"type": "mic", "device": str(message["device"]), "singer": name, "key": self.current["key"], "data": data})
+
     async def show_fun(self, kind, name, **extra):
         """Pop a shout-out or photo up on the TV, and let every remote offer to hide it."""
         item = {"type": kind, "id": uuid.uuid4().hex[:12], "name": name, **extra}
@@ -577,6 +637,12 @@ class State:
                     self.save()
             if sender is self.player and isinstance(value, dict):
                 metrics.record("tv_" + str(value.get("kind", "event"))[:30], **{k: v for k, v in value.items() if k != "kind" and isinstance(v, (int, float, str, bool))})
+            return
+        if action == "score":
+            await self.take_score(message)
+            return
+        if action == "mic":
+            await self.relay_mic(message, sender)
             return
         if action == "shout":
             name = self.sender_name(message.get("singer"), message.get("device"))
@@ -649,6 +715,8 @@ class State:
                 metrics.record("song_played", song=self.current["id"], title=self.current["title"], singer=self.current.get("singer", ""),
                                completed=action == "ended", position=round(self.position), duration=round(self.current.get("duration") or 0),
                                speed=self.speed, key=self.key, vocal=round(self.vocal, 2))
+            if ended:
+                self.last_sung = {"key": ended["key"], "id": ended["id"], "singer": ended.get("singer", ""), "title": ended["title"], "at": time.time()}
             self.advance(scored=action == "ended")
             if ended:
                 self.open_vote(ended, played)
@@ -731,6 +799,7 @@ class State:
             raise ValueError("The queue plays in order: songs can't be moved")
         elif action == "progress":
             self.position = max(0, min(number(message["position"]), self.current["duration"]))
+            self.position_at = time.time()
         else:
             raise ValueError("Unknown control")
         self.promote()

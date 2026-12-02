@@ -1,5 +1,7 @@
 import {classicRemote,toastParts,emptyNote,secondsLeft} from './classic-remote.js';
 import {$,el,connect,api,clock,throttle,prepLabel,syncRanges,REDUCED,thumbnail,noteCovers,marquees,prepPercent} from './shared.js';
+// karaoke-server (experimental): the singer's phone as a mic: scoring and a live-mic trial
+import {initSing,singState,onMic} from './sing.js';
 let state,classicUi;
 const SPRING='cubic-bezier(.38,1.21,.22,1)';
 const haptic=pattern=>{try{navigator.vibrate?.(pattern);}catch{}};
@@ -14,7 +16,7 @@ function toast(text,action,kind){
  if(action){$('toast-action').textContent=action.label;$('toast-action').onclick=()=>{$('toast').classList.remove('on');action.run();};}
  $('toast').classList.add('on');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').classList.remove('on'),action?6000:2600);
 }
-const sendRaw=connect('remote',render,message=>toast(message,undefined,'err'),undefined,event=>onFun(event));
+const sendRaw=connect('remote',render,message=>toast(message,undefined,'err'),undefined,event=>event.type==='mic'?onMic(event):onFun(event));
 // karaoke-server: settings carry who's changing them; the server saves them to that singer's profile (live only on their own song).
 const PROFILE_ACTIONS=new Set(['vocal','music','key','speed','lyric_scale','video_mode','lyric_mode']);
 // karaoke-server: pause, play and skip carry who did it too, so the TV can say so ("Paused by Ana")
@@ -40,6 +42,7 @@ function render(next){
  document.body.dataset.theme=state.theme||'default';showNow(!before);showControls(before);showQueue(before);showClassic();classicUi?.render(state);
  const ready=[state.current,...state.upcoming].filter(i=>i?.status==='ready').map(i=>i.key).join();
  if(ready!==readyKeys){readyKeys=ready;loadRecent();classicUi?.loadBook();}
+ singState(state);
 }
 // karaoke-server: "Were the lyrics in sync?" after each song (user, 2026-11-22). Everyone votes. On the phone it has
 // no time limit: it stays on top, with the remote dimmed behind it, until it's answered (👍, or 👎 and what was wrong)
@@ -604,6 +607,8 @@ async function keepName(){const name=singer();if(!name)return askName();try{cons
 setInterval(()=>{if(!document.hidden)keepName();},15*60*1000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)keepName();});
 showSinger();keepName();
+initSing({send:message=>sendRaw(message),singer,device:deviceId,toast,state:()=>state});
+if(state)singState(state);
 
 // karaoke-server: settings lock. Room settings (everything in the sheet but Singer) start locked so a pocket tap
 // can't change them. Unlock asks to confirm, lasts 2 minutes, and locks again early when the phone sleeps.

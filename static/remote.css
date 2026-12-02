@@ -368,3 +368,16 @@ body.sheet-open .toast.on{transform:translate(-50%,0)}
 .photo-pick[aria-pressed="false"] img{opacity:.25;filter:grayscale(1)}
 .photo-pick[aria-pressed="false"]::after{content:'Left out';width:auto;padding:0 8px;border-radius:999px;background:#000c;color:var(--muted);font-size:11px;font-weight:600}
 .photo-grid .photo-wait{grid-column:1/-1;padding:28px 0;text-align:center;color:var(--muted)}
+/* karaoke-server (experimental): the singer's mic panel on the Now singing card (sing.js) */
+.sing{margin-top:14px;padding-top:14px;border-top:1px solid #ffffff1a}
+.sing-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:15px}
+.sing-tag{padding:2px 8px;border-radius:999px;border:1px solid var(--amber);color:var(--amber);font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase}
+.sing-start{width:100%;margin-top:10px;min-height:48px;border-radius:14px;background:var(--lime);color:var(--on-lime);font-size:16px;font-weight:800;border:0}
+.sing-status{margin:8px 0 0;color:var(--muted);font-size:13px}
+.sing-meter{height:6px;margin-top:8px;border-radius:3px;background:var(--panel2);overflow:hidden}
+.sing-meter i{display:block;height:100%;width:0;background:var(--lime);transition:width .08s linear}
+.sing .seg-row small{display:block;color:var(--muted);font-size:11px}
+.switch{position:relative;flex:none;width:52px;height:30px;border-radius:15px;border:1px solid var(--line);background:var(--panel2);padding:0}
+.switch::after{content:"";position:absolute;top:3px;left:3px;width:22px;height:22px;border-radius:50%;background:var(--muted);transition:transform .15s,background .15s}
+.switch[aria-checked=true]{background:var(--lime);border-color:var(--lime)}
+.switch[aria-checked=true]::after{transform:translateX(22px);background:var(--on-lime)}

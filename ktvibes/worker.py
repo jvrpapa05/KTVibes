@@ -8,7 +8,7 @@ import sys
 import time
 from pathlib import Path
 import soundfile as sf
-from . import align, guides, heard, onscreen, songbook, spotify, stems, youtube, lyrics, metrics
+from . import align, guides, heard, onscreen, songbook, spotify, stems, youtube, lyrics, metrics, melody
 
 log = logging.getLogger(__name__)
 TIMING_VERSION = 12  # bump when alignment or guide output changes, so cached timing is rebuilt (11: align.song_shift; 12: heard.check)
@@ -469,6 +469,8 @@ async def run(state, cache: Path):
             if stamps and known:
                 item["music_end"] = known[1]
             item["gain"] = float(meta.get("stem_gain") or 1)
+            # karaoke-server (experimental): the sung melody, for phone-mic scoring (melody.py); once per song
+            item["melody"] = await asyncio.to_thread(melody.ensure, folder, stems.path(folder, "vocals"))
             item["status"], item["step"], item["progress"] = "syncing", None, None
             expect_step(item, "syncing", item["duration"])
             syncing_from = time.monotonic()

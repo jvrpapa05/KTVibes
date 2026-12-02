@@ -78,7 +78,7 @@ function setAmbient(on){
 }
 ambient.onended=nextAmbient;
 ambient.onerror=()=>{if(!ambientOn)return;ambientIds=ambientIds.filter(id=>id!==ambient.dataset.id);nextAmbient();};
-const send=connect('tv',render,error,()=>{restoring=true;send({action:'audio',value:enabled});if(currentKey&&finishedKey===currentKey)send({action:'ended',key:currentKey});},event=>{if(event.type==='react')cheer(event.value);else if(event.type==='shout')showShout(event);else if(event.type==='photo')showPhoto(event);else if(event.type==='hide')hideFun(event.id);else if(event.type==='dial')dial(event.digits);else if(event.type==='reserved')reserved(event.number);else if(event.type==='control')showControl(event);});
+const send=connect('tv',render,error,()=>{restoring=true;send({action:'audio',value:enabled});if(currentKey&&finishedKey===currentKey)send({action:'ended',key:currentKey});},event=>{if(event.type==='react')cheer(event.value);else if(event.type==='shout')showShout(event);else if(event.type==='photo')showPhoto(event);else if(event.type==='hide')hideFun(event.id);else if(event.type==='dial')dial(event.digits);else if(event.type==='reserved')reserved(event.number);else if(event.type==='control')showControl(event);else if(event.type==='mic')liveMic(event);});
 function saved(){try{return JSON.parse(localStorage.getItem(SETTINGS))||{};}catch{return {};}}
 function remember(s){try{localStorage.setItem(SETTINGS,JSON.stringify(Object.fromEntries(SETTING_KEYS.map(k=>[k,s[k]]))));}catch{}}
 function restore(s){const mine=saved();for(const action of SETTING_KEYS){const value=mine[action];if(value!==undefined&&value!==s[action])send({action,value});}}
@@ -99,7 +99,7 @@ function render(next){
  marquees('#on-deck .deck-text');}
  // The two songs after the next one peek out from under its card between songs.
  [1,2].forEach(n=>{const item=queued[n-1],peek=$(`peek-${n}`),line=el('span');peek.hidden=!item;if(item){line.append(el('b',String(n+1)),`${item.title} · ${item.artist}`);peek.replaceChildren(line);}});
- showPrep(queued);showBoard(state,queued);setAmbient(!state.current);
+ showPrep(queued);showBoard(state,queued);setAmbient(!state.current);showPhoneScore();liveMicSong();
  $('now-card').hidden=!state.current;
  // The idle screen already shows a large QR code.
  $('corner-join').hidden=$('qr-mini').hidden=!state.current;
@@ -309,11 +309,25 @@ const SCORE_TIERS=[[100,'퍼펙트!!','완벽 그 자체!','가수 데뷔 하셔
 function randomScore(){const r=Math.random(),pick=(low,count)=>low+Math.floor(Math.random()*count);return r<.03?100:r<.6?pick(85,15):r<.85?pick(75,10):pick(60,15);}
 // It shows once the singing is over (the outro plays under it) and leaves after the breather that follows the song.
 let scoreTimer=null,scoredKey=null;
-function showScore(){
- const score=randomScore(),[,label,,highlight,en]=SCORE_TIERS.find(([min])=>score>=min),start=performance.now();
+// karaoke-server (experimental): a real score from the singer's phone (sing.js) shows the same way, in English;
+// the random one stays for Classic. Scores from the phones start at 40, hence the last tier.
+SCORE_TIERS.push([0,'','','','Keep singing!']);
+const SCORE_SAY=document.querySelector('.score-say').innerHTML;
+let phoneScoreKey=null;
+function showScore(score=randomScore(),singer=null){
+ const [,label,,highlight,en]=SCORE_TIERS.find(([min])=>score>=min),start=performance.now();
  scoredKey=currentKey;clearTimeout(scoreTimer);scoreTimer=null;
- $('score-label').textContent=label;$('score-msg').replaceChildren(el('b',highlight),` · ${en}`);$('score').hidden=false;
+ if(singer===null){document.querySelector('.score-say').innerHTML=SCORE_SAY;$('score-label').textContent=label;$('score-msg').replaceChildren(el('b',highlight),` · ${en}`);}
+ else{document.querySelector('.score-say').replaceChildren(singer?`${singer}’s score`:'Your score',el('small','🎤 phone mic · experimental'));$('score-label').textContent=en;$('score-msg').replaceChildren();}
+ $('score').classList.toggle('phone-score',singer!==null);$('score').hidden=false;
  (function roll(now){const k=Math.min(1,(now-start)/1200);$('score-value').textContent=Math.round(score*(1-(1-k)**3));if(k<1)requestAnimationFrame(roll);})(start);
+}
+// karaoke-server: a phone's score arrives just after its song ends; shown for 6 s (the server holds the countdown)
+function showPhoneScore(){
+ const sc=state?.score;
+ if(!sc||sc.key===phoneScoreKey||Date.now()/1000+serverSkew-sc.at>10)return;
+ phoneScoreKey=sc.key;showScore(sc.value,sc.singer||'');
+ clearTimeout(scoreTimer);scoreTimer=setTimeout(()=>{$('score').hidden=true;scoreTimer=null;},6000);
 }
 function endScore(){if(!$('score').hidden&&!scoreTimer)scoreTimer=setTimeout(()=>{$('score').hidden=true;scoreTimer=null;},5000);}  // SCORE_HOLD in queue.py: Classic adds it to the breather, so the 예약곡 board follows
 {const colours=['#ffe033','#ff3ea5','#63dcff','#7dff9a','#fff'];for(let i=0;i<40;i++){const bit=el('i');bit.style.cssText=`left:${Math.random()*100}%;background:${colours[i%5]};animation-delay:${-Math.random()*3.2}s;animation-duration:${2.6+Math.random()*1.6}s`;$('score-confetti').append(bit);}}
@@ -792,3 +806,46 @@ setInterval(()=>{
  console.info(`60 fps video dropped ${Math.round(100*dropped/total)}% of frames: switched to the 30 fps copy`);
  send({action:'tv_event',value:{kind:'fps_fallback',song:w.id,dropped_pct:Math.round(100*dropped/total)}});
 },1000);
+
+// karaoke-server (EXPERIMENTAL, user 2026-12-02): the live mic trial. The singer's phone sends its mic straight here
+// (WebRTC; the server only passes the handshake along) and it plays through the TV's speakers next to the music, at
+// the volume the phone sets. Ends with the song. Expect ~0.15-0.3 s of delay; a phone near the speakers can howl.
+let micPeer=null,micDevice=null,micKey=null,micGain=null,micNode=null;
+const micAudio=new Audio();micAudio.muted=true;micAudio.autoplay=true;
+function hangUpMic(tell){
+ if(!micPeer)return;
+ if(tell)send({action:'mic',device:micDevice,data:{bye:true}});
+ micPeer.close();micPeer=null;micNode?.disconnect();micNode=null;micAudio.srcObject=null;document.body.dataset.mic='';
+}
+function liveMicSong(){if(micPeer&&state?.current?.key!==micKey)hangUpMic(true);}
+async function liveMic(event){
+ const data=event.data||{};
+ try{
+  if(data.sdp?.type==='offer'){
+   hangUpMic(micDevice!==event.device);micDevice=event.device;micKey=event.key;
+   const peer=micPeer=new RTCPeerConnection({iceServers:[]});
+   peer.onicecandidate=e=>send({action:'mic',device:micDevice,data:{candidate:e.candidate?e.candidate.toJSON():null}});
+   peer.onconnectionstatechange=()=>{if(peer===micPeer)document.body.dataset.mic=peer.connectionState;if(peer===micPeer&&['failed','closed'].includes(peer.connectionState))hangUpMic(false);};
+   peer.ontrack=e=>{
+    // the least delay the browser allows (Chrome), instead of a jitter buffer sized for calls
+    try{e.receiver.jitterBufferTarget=0;}catch{}try{e.receiver.playoutDelayHint=0;}catch{}
+    const stream=e.streams[0]||new MediaStream([e.track]);
+    // Chrome only feeds a remote stream to Web Audio while a media element also holds it
+    micAudio.srcObject=stream;micAudio.play().catch(()=>{});
+    if(context){micGain||=context.createGain();micGain.connect(context.destination);micNode=context.createMediaStreamSource(stream);micNode.connect(micGain);}
+    else{micAudio.muted=false;}
+    setMicLevel(data.level);
+   };
+   await peer.setRemoteDescription(data.sdp);
+   const answer=await peer.createAnswer();await peer.setLocalDescription(answer);
+   send({action:'mic',device:micDevice,data:{sdp:peer.localDescription.toJSON()}});
+  }else if(!micPeer||event.device!==micDevice)return;
+  else if(data.candidate)await micPeer.addIceCandidate(data.candidate);
+  else if(data.bye)hangUpMic(false);
+  if(typeof data.level==='number')setMicLevel(data.level);
+ }catch(e){console.warn('Live mic failed',e);hangUpMic(true);}
+}
+function setMicLevel(level){
+ const v=Math.max(0,Math.min(1.5,Number(level??0.8)));
+ if(micGain)micGain.gain.value=v;else micAudio.volume=Math.min(1,v);
+}

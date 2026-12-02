@@ -249,3 +249,12 @@ body.still :is(.tv-tools,.tv-bottom,.open-remote){opacity:0;pointer-events:none}
 .lyrics-gap{position:fixed;left:50%;bottom:16vh;z-index:3;transform:translateX(-50%);margin:0;padding:.35em 1em;border-radius:999px;background:#0000008c;color:#ffffffc4;font:600 clamp(16px,1.6vw,28px)/1.2 'Space Grotesk',sans-serif;white-space:nowrap}
 /* karaoke-server: a last-resort lyric video is the lyrics: no shade over it, no "No lyrics found" (onscreen.py) */
 .tv[data-onscreen=yes] #video-shade{display:none!important}.tv[data-onscreen=yes] #no-lyrics{display:none!important}
+/* karaoke-server (experimental): a phone-mic score on the default TV (Classic has its own look in classic-tv.css) */
+.tv:not([data-theme=classic]) .score{position:fixed;inset:0;z-index:30;display:grid;place-items:center;align-content:center;text-align:center;overflow:hidden;background:radial-gradient(farthest-side at 50% 55%,#1c2b22ee,#070908f5)}
+.tv:not([data-theme=classic]) .score-say{position:relative;font:800 4.4vmin/1.2 system-ui,sans-serif;color:#fff;letter-spacing:.02em}
+.tv:not([data-theme=classic]) .score-say small{display:block;margin-top:.6vmin;font:600 2.2vmin system-ui,sans-serif;color:#ffbf80;letter-spacing:.14em;text-transform:uppercase}
+.tv:not([data-theme=classic]) .score-big{position:relative;display:flex;justify-content:center;animation:score-pop .5s cubic-bezier(.3,1.7,.5,1)}
+.tv:not([data-theme=classic]) .score-value{font:900 34vmin/1 system-ui,sans-serif;font-variant-numeric:tabular-nums;color:#d7fc70;text-shadow:0 1.2vmin 4vmin #000a}
+.tv:not([data-theme=classic]) .score-unit,.tv:not([data-theme=classic]) .score-rays{display:none}
+.tv:not([data-theme=classic]) .score-label{position:relative;margin-top:1vmin;font:800 5vmin system-ui,sans-serif;color:#fff}
+.tv:not([data-theme=classic]) .score-msg:empty{display:none}

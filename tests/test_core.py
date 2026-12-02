@@ -477,6 +477,69 @@ b'\xff\xd8\xff' + b'0' * 100, 'image/jpeg', 'Vince', 'phone-v')
         await state.control({'action': 'hide', 'id': shout['id']})
         self.assertEqual(sent[-1], (tv, {'type': 'hide', 'id': shout['id']}))
 
+    async def test_a_phone_score_counts_only_from_the_singers_own_phone_once(self):
+        # karaoke-server (experimental): sing.js sends one score as the song leaves the stage; the TV shows it while the
+        # countdown is held; another phone, or another song, can't score it
+        import ktvibes.queue as q
+        state = State(); state.claim_singer('Ana', 'phone-a'); state.claim_singer('Ben', 'phone-b')
+        async def fake_broadcast(persist=True): pass
+        state.broadcast = fake_broadcast
+        a = await state.add('abcdefghijk', 'A', 'First', 'Ana'); a['status'] = 'ready'
+        b = await state.add('bcdefghijkl', 'B', 'Second', 'Ben'); b['status'] = 'ready'
+        state.promote(); self.assertIs(state.current, a)
+        await state.control({'action': 'ended', 'key': a['key']})
+        self.assertIs(state.current, b)
+        with self.assertRaisesRegex(ValueError, "singer's own phone"):
+            await state.control({'action': 'score', 'key': a['key'], 'value': 90, 'singer': 'Ben', 'device': 'phone-b'})
+        with self.assertRaisesRegex(ValueError, 'Pick your name'):
+            await state.control({'action': 'score', 'key': a['key'], 'value': 90, 'singer': 'Ana', 'device': 'phone-b'})
+        await state.control({'action': 'score', 'key': a['key'], 'value': 187.4, 'pitch': 0.8, 'sung': 0.9, 'singer': 'ana', 'device': 'phone-a'})
+        self.assertEqual({k: state.score[k] for k in ('singer', 'title', 'value')}, {'singer': 'Ana', 'title': 'First', 'value': 100})
+        self.assertGreaterEqual(state.transition_until, state.score['at'] + q.SCORE_SHOW - 0.01)
+        self.assertEqual(state.snapshot()['score']['value'], 100)
+        await state.control({'action': 'score', 'key': a['key'], 'value': 10, 'singer': 'Ana', 'device': 'phone-a'})
+        self.assertEqual(state.score['value'], 100)  # once per song
+        with self.assertRaisesRegex(ValueError, "singer's own phone"):
+            await state.control({'action': 'score', 'key': 'no-such-song', 'value': 50, 'singer': 'Ana', 'device': 'phone-a'})
+        state.score['at'] -= q.SCORE_KEEP + 1
+        self.assertIsNone(state.snapshot()['score'])
+
+    async def test_the_live_mic_handshake_passes_between_the_singers_phone_and_the_tv(self):
+        # karaoke-server (experimental): only the singer of the song on stage; the TV answers that phone only
+        state = State(); state.claim_singer('Ana', 'phone-a'); state.claim_singer('Ben', 'phone-b')
+        a = await state.add('abcdefghijk', 'A', 'First', 'Ana'); a['status'] = 'ready'; state.promote()
+        tv, phone_a, phone_b, sent = 'tv', 'ws-a', 'ws-b', []
+        async def fake_send(ws, message):
+            sent.append((ws, message)); return True
+        state.send = fake_send; state.player = tv; state.clients = {tv: 'tv', phone_a: 'remote', phone_b: 'remote'}
+        with self.assertRaisesRegex(ValueError, 'singer of the song on stage'):
+            await state.control({'action': 'mic', 'data': {'sdp': {'type': 'offer'}}, 'singer': 'Ben', 'device': 'phone-b'}, phone_b)
+        await state.control({'action': 'mic', 'data': {'sdp': {'type': 'offer', 'sdp': 'v=0'}}, 'singer': 'Ana', 'device': 'phone-a'}, phone_a)
+        self.assertEqual(sent[-1], (tv, {'type': 'mic', 'device': 'phone-a', 'singer': 'Ana', 'key': a['key'], 'data': {'sdp': {'type': 'offer', 'sdp': 'v=0'}}}))
+        await state.control({'action': 'mic', 'device': 'phone-a', 'data': {'sdp': {'type': 'answer'}}}, tv)
+        self.assertEqual(sent[-1], (phone_a, {'type': 'mic', 'data': {'sdp': {'type': 'answer'}}}))
+        count = len(sent)
+        await state.control({'action': 'mic', 'device': 'phone-a', 'data': {'x': 'y' * 30000}}, tv)  # too big: dropped
+        self.assertEqual(len(sent), count)
+
+    def test_the_melody_is_read_from_the_vocals(self):
+        # karaoke-server (experimental): melody.json holds the sung pitch every 40 ms (tenths of a MIDI note), 0 when silent
+        import numpy as np, soundfile
+        from ktvibes import melody
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp); rate = 16000; t = np.arange(rate) / rate
+            tone = 0.3 * np.sin(2 * np.pi * 440 * t)  # A4 = MIDI 69 for 1 s, then 1 s of silence
+            soundfile.write(folder / 'vocals.wav', np.concatenate([tone, np.zeros(rate)]), rate)
+            self.assertTrue(melody.ensure(folder, folder / 'vocals.wav'))
+            data = json.loads((folder / melody.FILE).read_text())
+            notes = data['notes']; middle = notes[5:20]; tail = notes[30:]
+            self.assertEqual(data['hop'], 0.04)
+            self.assertTrue(all(abs(n - 690) <= 2 for n in middle), middle)
+            self.assertTrue(all(n == 0 for n in tail), tail)
+            stamp = (folder / melody.FILE).stat().st_mtime
+            self.assertTrue(melody.ensure(folder, folder / 'vocals.wav'))  # kept: read once per song
+            self.assertEqual((folder / melody.FILE).stat().st_mtime, stamp)
+
     async def test_the_tv_says_which_4k_codecs_it_plays_and_it_is_remembered(self):
         # karaoke-server: only the TV's report counts (not a phone's), unknown codecs are dropped, and it survives a restart
         with tempfile.TemporaryDirectory() as temp:

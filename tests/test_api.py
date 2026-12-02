@@ -209,6 +209,9 @@ class APITests(unittest.TestCase):
         self.assertEqual(self.client.get('/media/abcdefghijk/meta.json').status_code, 404)
         (folder / 'video-hi.mp4').write_bytes(b'4K4K4K')  # karaoke-server: the 4K copy
         self.assertEqual(self.client.get('/media/abcdefghijk/video-hi.mp4').content, b'4K4K4K')
+        self.assertEqual(self.client.get('/media/abcdefghijk/melody.json').status_code, 404)  # karaoke-server: none yet
+        (folder / 'melody.json').write_text('{"hop":0.04,"notes":[0,690]}')
+        self.assertEqual(self.client.get('/media/abcdefghijk/melody.json').json()['notes'], [0, 690])
         (folder / 'vocals.flac').write_bytes(b'fLaC')
         self.assertEqual(self.client.get('/media/abcdefghijk/vocals').headers['content-type'], 'audio/flac')
         (folder / 'vocals.opus').write_bytes(b'OggS')

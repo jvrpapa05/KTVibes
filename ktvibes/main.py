@@ -20,7 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 from .queue import PhotoRefused, State, VERSION
 from . import metrics, photocheck  # karaoke-server: local usage/health metrics (cache/metrics.jsonl); photo safety check
-from . import heard, lyrics, onscreen, scenery, songbook, spotify, stems, worker, youtube
+from . import heard, lyrics, onscreen, scenery, songbook, spotify, stems, worker, youtube, melody
 
 ROOT = Path(__file__).resolve().parent.parent
 CACHE = Path(os.environ.get("KTVIBES_CACHE", ROOT / "cache"))
@@ -606,9 +606,13 @@ async def scenery_film(name: str):
 @app.get("/media/{video_id}/{filename}")
 async def media(video_id: str, filename: str):
     """Stems are requested by name (vocals, no_vocals) and served in whichever format is cached."""
-    if not youtube.ID.fullmatch(video_id) or filename not in (*stems.NAMES, "video.mp4", "video-30.mp4", "video-hi.mp4"):
+    if not youtube.ID.fullmatch(video_id) or filename not in (*stems.NAMES, "video.mp4", "video-30.mp4", "video-hi.mp4", melody.FILE):
         raise HTTPException(404)
     folder = CACHE / video_id
+    if filename == melody.FILE:  # karaoke-server (experimental): the sung melody, for phone-mic scoring
+        if not (folder / filename).is_file():
+            raise HTTPException(404)
+        return FileResponse(folder / filename, media_type="application/json", headers={"Cache-Control": "no-cache"})
     path = folder / filename if filename.endswith(".mp4") else stems.path(folder, filename)  # karaoke-server: + video-30/-hi.mp4
     if not path or not path.is_file():
         raise HTTPException(404)
