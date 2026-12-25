@@ -132,6 +132,19 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         state.position = 5; await state.control({'action': 'skip'}); state.transition_until = 0; state.promote()
         self.assertNotIn("scenery", state.current)                              # an official video keeps its own
 
+    async def test_a_still_picture_always_gets_scenery(self):
+        # user 2026-12-25: "Even if it's original, and still picture -> do scenery"
+        class Pool:
+            def take(self, seconds): return {"file": "aaaaaaaaaaa.mp4", "start": 8.0}
+        state = State(); state.scenery = Pool()
+        await state.control({'action': 'lyric_video', 'value': 'video'})      # Display: Original
+        for vid, still in (("abcdefghijk", True), ("bbbbbbbbbbb", False)):
+            item = await state.add(vid, 'A', 'T'); item.update(status='ready', duration=200, scenery_ok=True, still=still)
+        state.promote()
+        self.assertEqual(state.current["scenery"]["file"], "aaaaaaaaaaa.mp4")
+        state.position = 5; await state.control({'action': 'skip'}); state.transition_until = 0; state.promote()
+        self.assertNotIn("scenery", state.current)                            # a moving lyric video follows the setting
+
     async def test_video_always_shows(self):
         # karaoke-server (user, 2026-11-22): "simplify the display ... remove blur and hide"
         state = State()
@@ -560,6 +573,32 @@ b'\xff\xd8\xff' + b'0' * 100, 'image/jpeg', 'Vince', 'phone-v')
         self.assertEqual(photocheck.LEVEL, 'low')                             # suggestive photos are refused too
         with self.assertRaisesRegex(ValueError, "couldn't be read"):
             photocheck.nsfw_score(b'\xff\xd8\xffnot really a jpeg')
+
+    def test_freed_memory_goes_back_to_the_system(self):
+        # OOM kills of 2026-11-29 and 2026-12-24: every worker thread kept the memory of the models it had loaded
+        import sys
+        if not sys.platform.startswith('linux'):
+            self.skipTest('glibc only')
+        code = """
+import threading
+from ktvibes import heap
+assert heap.limit()
+import numpy as np
+rss = lambda: int(open('/proc/self/statm').read().split()[1]) * 4096 // 2**20
+start = rss()
+def model():
+    np.ones(40 * 2**20, np.uint8)
+    parts = [np.ones(12 * 2**20, np.uint8) for _ in range(20)]
+    keep.append(bytes(1000))
+keep, gate = [], threading.Event()
+for _ in range(6):
+    done = threading.Event()
+    threading.Thread(target=lambda: (model(), done.set(), gate.wait()), daemon=True).start()
+    done.wait()
+print(rss() - start)
+gate.set()"""
+        grown = int(subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, check=True).stdout)
+        self.assertLess(grown, 100)
 
     def test_loading_the_photo_check_leaves_other_models_their_precision(self):
         # party of 2026-12-24: it loaded in bfloat16 and, for those seconds, made that the default of the whole process;

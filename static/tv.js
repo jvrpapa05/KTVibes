@@ -144,7 +144,7 @@ let lyricsRev=0,songLyrics=[],splitDone=false,slots=[],counting=null,still=false
 // karaoke-server (user, 2026-11-22): a lyric video's own words clash with ours, so the room can show calm scenery
 // instead (Settings › Lyric videos). The server hands each such song its own stretch of the scenery films (never the
 // same stretch twice, intros cut); it follows the song's position, pausing and resuming with it.
-const sceneryNow=()=>state?.current?.scenery&&!state.current.onscreen_lyrics&&state.lyric_video==='scenery'&&state.video_mode!=='hide'?state.current.scenery:null;
+const sceneryNow=()=>state?.current?.scenery&&!state.current.onscreen_lyrics&&(state.current.still||state.lyric_video==='scenery')&&state.video_mode!=='hide'?state.current.scenery:null;
 // karaoke-server: a last-resort lyric video (onscreen.py) is the lyrics: always shown, whatever the room's video setting
 const showVideo=()=>!!state?.current?.video&&(state.video_mode!=='hide'||!!state.current.onscreen_lyrics)&&!sceneryNow();
 const scenery=document.getElementById('scenery');
@@ -755,7 +755,7 @@ setInterval(()=>{
  const next=state?.upcoming?.[0];
  if(!PUBLIC_ROUTE||!navigator.serviceWorker?.controller||!state?.current||!next||next.status!=='ready'||!next.video||warmedKey===next.key)return;
  if(!(music.duration>0)||music.duration-music.currentTime>60)return;
- if(next.scenery_ok&&state.lyric_video==='scenery'&&state.video_mode!=='hide')return;  // it will show scenery instead
+ if(next.scenery_ok&&(next.still||state.lyric_video==='scenery')&&state.video_mode!=='hide')return;  // it will show scenery instead
  warmedKey=next.key;
  fetch(videoFile(next),{headers:{range:'bytes=0-262143'}}).then(r=>r.arrayBuffer()).catch(()=>{});
 },5000);

@@ -81,11 +81,16 @@ def holding_memory() -> tuple[int, int] | None:
     use = memory_use()
     return (use["gpu_mb"] or 0, use["ram_mb"]) if use["gpu_mb"] is not None or use["ram_mb"] > 1536 else None
 
+def in_use() -> bool:
+    """A queue, or a song on stage with a TV to play it. A song left on stage after the TV was closed is not use: it kept
+    6 GB and the GPU for 21 hours before the party of 2026-12-24. It is saved, and is back on stage after the restart."""
+    return bool(state.upcoming or (state.current and state.player))
+
 async def idle_restart():
     global exit_code
     while True:
         await asyncio.sleep(60)
-        if state.current or state.upcoming:
+        if in_use():
             used()
             continue
         if time.time() - last_used < IDLE_MINUTES * 60 or not (held := holding_memory()):
@@ -736,6 +741,8 @@ def run():
     import sys
     if sys.argv[1:] == ["update"]:
         return update()
+    from . import heap
+    heap.limit()  # karaoke-server: before any thread starts, so freed memory goes back to the system
     import uvicorn
     if missing := worker.missing_tools():
         # Common right after installing: the terminal predates the install and has a stale PATH.

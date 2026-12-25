@@ -357,8 +357,8 @@ async def hi_videos(state, cache: Path):
         for item in items:
             if item.get("video_hi") or item.get("onscreen_lyrics"):
                 continue
-            if item.get("scenery_ok") and state.lyric_video == "scenery":
-                continue  # a lyric video: the TV shows scenery instead
+            if state.wants_scenery(item):
+                continue  # a lyric video or a still picture: the TV shows scenery instead
             folder = cache / item["id"]
             meta = load_meta(folder)
             if meta.get("video_hi") and (folder / "video-hi.mp4").is_file():
@@ -523,7 +523,7 @@ async def run(state, cache: Path):
             # the kind search gave when it was queued (it saw the channel); otherwise read off the YouTube title
             item["kind"] = meta["kind"] = item.get("kind") or meta.get("kind") or youtube.kind(meta.get("source_title") or "")
             # scenery may replace a lyric video (its own words clash) or an audio upload (a still picture), user 2026-11-22
-            # ... or any video that is a still picture, whatever its label (user 2026-12-25)
+            # ... or any video that is a still picture, whatever its label or the Display setting (user 2026-12-25)
             if still_check and (found := await still_check):
                 meta["still"] = found
                 item["still"] = found[1]

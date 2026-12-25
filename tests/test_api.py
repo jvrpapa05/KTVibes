@@ -34,6 +34,15 @@ class APITests(unittest.TestCase):
             item.stop()
         self.temp.cleanup()
 
+    def test_a_song_left_on_stage_without_a_tv_is_not_use(self):
+        # 2026-12-24: "APT." stayed on stage with the TV closed and held 6 GB and the GPU for 21 hours
+        from types import SimpleNamespace
+        main = self.main
+        for current, upcoming, player, used in ((None, [], None, False), ({"id": "a"}, [], None, False),
+                                                ({"id": "a"}, [], object(), True), (None, [{"id": "b"}], None, True)):
+            with patch.object(main, 'state', SimpleNamespace(current=current, upcoming=upcoming, player=player)):
+                self.assertEqual(main.in_use(), used)
+
     def test_an_idle_hour_restarts_the_server_to_free_memory(self):
         # karaoke-server: nothing on stage or queued and no phone activity for IDLE_MINUTES, while the process holds
         # the GPU or a lot of RAM: it stops itself with exit code 75 (the systemd unit restarts it). A song on stage,
@@ -53,13 +62,13 @@ class APITests(unittest.TestCase):
                     asyncio.run(main.idle_restart())
             self.assertEqual(kills, [])
             calls[0] = 0
-            main.state.current = {'id': 'x'}  # a song on stage counts as use
+            main.state.current, main.state.player = {'id': 'x'}, object()  # a song on stage of a TV counts as use
             with patch.object(main, 'holding_memory', lambda: (4600, 9000)):
                 with self.assertRaises(asyncio.CancelledError):
                     asyncio.run(main.idle_restart())
                 self.assertEqual(kills, [])
                 self.assertLess(main.time.time() - main.last_used, 5)
-                main.state.current = None
+                main.state.current = main.state.player = None
                 main.last_used -= 3700
                 calls[0] = 0
                 asyncio.run(main.idle_restart())

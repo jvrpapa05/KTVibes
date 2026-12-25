@@ -323,10 +323,15 @@ class State:
             self.player = None
             self.audio = False
 
+    def wants_scenery(self, item):
+        """karaoke-server: whether this song shows scenery: always when its video is one still picture (user, 2026-12-25:
+        "even if it's original"), a moving lyric or audio video only while the room's Display setting says Scenery."""
+        return bool(item and item.get("scenery_ok") and (item.get("still") or self.lyric_video == "scenery"))
+
     def assign_scenery(self):
         """karaoke-server: a lyric video's song on stage gets its own stretch of scenery while the room wants it."""
         item = self.current
-        if item and item.get("scenery_ok") and self.lyric_video == "scenery" and not item.get("scenery") and self.scenery:
+        if self.wants_scenery(item) and not item.get("scenery") and self.scenery:
             try:
                 item["scenery"] = self.scenery.take(float(item.get("duration") or 0) + 5)
             except Exception:
