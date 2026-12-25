@@ -244,7 +244,7 @@ function queueRow(item,index,justReady){
  if(item.status!=='ready'&&item.status!=='error')thumb.append(el('span','',`pct`));  // karaoke-server: % on the art
  const info=el('div',undefined,'info'),line=el('p');if(item.singer)line.append(el('span',`🎤 ${item.singer}`,'singer'),el('span',' · ','sep'));if(item.number)line.append(el('span',String(item.number),'qnum classic-only'),' ');line.append(item.artist,...(justReady&&item.status==='ready'?[el('em','준비 완료','ready-lamp classic-only')]:[]),el('span',' · ','sep'),el('span',statusKo(item,index),'status-ko classic-only'),el('span',readyText(item),'status'));info.append(el('h3',item.title),line);
  if(item.status!=='ready'&&item.status!=='error'){const bar=el('div',undefined,'prepbar classic-only');bar.append(el('i'));info.append(bar);}
- if(item.error){const retry=el('button','Retry','retry');retry.onclick=()=>send({action:'retry',key:item.key});info.append(el('p',item.error,'error'),retry);}
+ if(item.error){info.append(el('p',item.error,'error'));if(!item.gone){const retry=el('button','Retry','retry');retry.onclick=()=>send({action:'retry',key:item.key});info.append(retry);}}  // karaoke-server: no Retry where it can't help
  const remove=el('button','×','row-button');remove.setAttribute('aria-label',`Remove ${item.title}`);
  remove.onclick=()=>{send({action:'remove',key:item.key});toast(`Removed ${item.title}`,{label:'Undo',run:()=>send({action:'undo'})});};
  const grip=el('button',undefined,'row-button grip');grip.innerHTML=GRIP;grip.setAttribute('aria-label',`Move ${item.title}. Arrow keys move it up or down.`);

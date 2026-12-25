@@ -312,9 +312,18 @@ BOT_CHECK = re.compile(r"confirm you.re not a bot", re.I)
 BOT_HELP = ("YouTube wants this computer to prove it isn't a bot (it happens after many downloads). "
             "Wait a while and Retry, or let KTVibes use your browser's YouTube login: see KTVIBES_COOKIES_FROM_BROWSER in the README.")
 
+# karaoke-server: YouTube won't play this video here, now or on a retry
+GONE = re.compile(r"video (is )?(not available|unavailable|private)|private video|been removed|not made this video available|account .*terminated", re.I)
+GONE_HELP = "YouTube doesn't play this version any more. Please pick another version of the song."
+
+def gone(error: Exception) -> bool:
+    return bool(GONE.search(str(error))) and not BOT_CHECK.search(str(error))
+
 def explain(error: Exception) -> str:
     """A yt-dlp error in words a host can act on."""
-    return BOT_HELP if BOT_CHECK.search(str(error)) else str(error)[-500:]
+    if gone(error):
+        return GONE_HELP
+    return BOT_HELP if BOT_CHECK.search(str(error)) else re.sub(r"^ERROR: (\[\w+\] )?([\w-]{11}: )?", "", str(error))[-500:]
 
 def base_options() -> dict:
     """yt-dlp options for every request: Node.js for YouTube's player code, and optionally a browser's

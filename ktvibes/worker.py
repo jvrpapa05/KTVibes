@@ -274,6 +274,7 @@ videos = {}
 audio_jobs = {}
 PREFETCH_AHEAD = 3  # queued songs whose audio and video download ahead, while an earlier song is being separated
 PREFETCH_PAUSE = 2  # seconds between looks at the queue
+PREFETCH_AGAIN = 600  # seconds before a download that failed is tried ahead again (the worker still tries it at its turn)
 
 def fetch_audio(video_id, folder):
     """Download a song's audio and keep what yt-dlp says about it (duration, title) in its meta.json."""
@@ -290,9 +291,12 @@ async def prefetch(state, cache: Path):
     """karaoke-server: download the next few queued songs' audio and video in the background, one file at a time.
     Downloads use the network, not the CPU, so they never slow the song being separated; when a song's turn
     comes it can start separating at once. A failure here is harmless: the worker downloads it itself later."""
+    failed = {}  # video id -> when its download failed: tried here once, not every 2 s (36 times in 6 minutes on 2026-12-25)
     while True:
         await asyncio.sleep(PREFETCH_PAUSE)
-        for item in [i for i in state.upcoming if i["status"] == "queued"][:PREFETCH_AHEAD]:
+        if state.drop_failed():
+            await state.broadcast()
+        for item in [i for i in state.upcoming if i["status"] == "queued" and time.time() - failed.get(i["id"], 0) > PREFETCH_AGAIN][:PREFETCH_AHEAD]:
             folder = cache / item["id"]
             try:
                 if stems.ready(folder):
@@ -312,6 +316,7 @@ async def prefetch(state, cache: Path):
                     log.info("Prefetched video for %s", item["id"])
                     break
             except Exception:
+                failed[item["id"]] = time.time()
                 log.warning("Prefetch failed for %s; it will be downloaded when its turn comes", item["id"], exc_info=True)
                 metrics.record("prefetch_failed", song=item["id"], error=str(sys.exc_info()[1])[-300:])
 
@@ -580,6 +585,9 @@ async def run(state, cache: Path):
             item["status"] = "error"
             missing = missing_tools()
             # A missing ffmpeg or Node.js surfaces as an obscure "WinError 2"; say what to fix instead.
+            item["failed_at"], item["gone"] = time.time(), youtube.gone(exc)  # karaoke-server: see State.drop_failed
+            if item["gone"]:
+                state.gone[item["id"]] = time.time()
             item["error"] = f"{' and '.join(missing)} not found. Install, open a new terminal, restart KTVibes, then Retry." if missing else youtube.explain(exc)
             if isinstance(exc, onscreen.NoLyricsOnScreen):
                 item["error"] = str(exc)  # karaoke-server: said as it is

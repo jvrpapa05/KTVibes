@@ -58,6 +58,7 @@ ACCOUNT_LIFE = float(os.environ.get("KTVIBES_ACCOUNT_LIFE") or 3 * 3600)  # seco
 EXPIRED = "Names are kept for 3 hours. Enter your name to keep singing."
 # karaoke-server: every room setting a singer can set is part of their profile. Not the song position, and not the
 # lyric timing nudge (offset): that corrects the song itself and is kept per song in meta.json.
+GONE_KEEP, FAILED_KEEP, GONE_LIFE = 60, 300, 86400  # karaoke-server: seconds a failed song stays in the queue; how long search leaves it out
 PROFILE = ("vocal", "music", "key", "speed", "lyric_scale", "video_mode", "lyric_mode")
 # karaoke-server (user, 2026-11-28): what a new name starts with. Guide vocals at 10%, so every new singer hears that
 # the voice can be taken out; what they then choose is theirs until the account is deleted.
@@ -109,6 +110,7 @@ class State:
         self.room_ends = None  # unix time a Classic room's singing time runs out
         self.speed = 1.0  # playback tempo, 0.5-1.5; pitch is kept
         self.key = 0  # pitch shift in semitones, -6..+6
+        self.gone = {}  # karaoke-server: video id -> when YouTube said it can't be played; not offered again for a day
         self.seek_id = 0
         self.position = 0.0
         self.transition_until = 0.0
@@ -387,6 +389,16 @@ class State:
         for n, item in failed:
             order.insert(n, item)
         self.upcoming[:] = order
+
+    def drop_failed(self) -> bool:
+        """karaoke-server (user, 2026-12-25: "this issue has been since the early days"): a song that can't be prepared
+        leaves the queue by itself: soon when YouTube won't play it, later when a Retry may still help."""
+        now = time.time()
+        late = [i for i in self.upcoming if i["status"] == "error" and now - i.setdefault("failed_at", now) > (GONE_KEEP if i.get("gone") else FAILED_KEEP)]
+        self.gone = {k: at for k, at in self.gone.items() if now - at < GONE_LIFE}
+        if late:
+            self.upcoming[:] = [i for i in self.upcoming if i not in late]
+        return bool(late)
 
     def promote(self):
         self.fair()
@@ -775,6 +787,7 @@ class State:
             if self.queued(item["id"]):
                 raise ValueError("That song is already in the queue")
             item.update(status="queued", error=None, step=None, progress=None)
+            item.pop("failed_at", None); item.pop("gone", None)
         elif action == "reorder":
             # karaoke-server: guests take turns (see fair). Nobody moves songs by hand (removed songs can still be undone).
             raise ValueError("Guests take turns: songs can't be moved")

@@ -216,7 +216,7 @@ async def search(q: str = Query(min_length=1, max_length=200), page: int = Query
         by_query = asyncio.ensure_future(lyric_records(q, pending=pending))
         # karaoke-server: Spotify's version of the song (exact length, explicit flag), looked up meanwhile
         on_spotify = asyncio.ensure_future(asyncio.wait_for(asyncio.to_thread(spotify.search_tracks, q, 3), 4)) if spotify.enabled() and page == 0 else None
-        found = await asyncio.to_thread(youtube.search, q, page)
+        found = [s for s in await asyncio.to_thread(youtube.search, q, page) if s.get("id") not in state.gone]  # karaoke-server: YouTube won't play these
         # A free-text lookup lists ~20 records, so a song can be missed ("Why" has many). Also ask about the most
         # likely versions by artist + song (at most 3). The names most results agree on first ("good girls 5sos":
         # four videos say "5 Seconds of Summer - Good Girls", which LRCLIB knows; "5SOS - Good Girls" it doesn't).
@@ -237,7 +237,7 @@ async def search(q: str = Query(min_length=1, max_length=200), page: int = Query
         if more_videos:
             page2 = extra.pop()
             if isinstance(page2, list):
-                seen = {r["id"] for r in found}
+                seen = {r["id"] for r in found} | set(state.gone)
                 found += [r for r in page2 if r["id"] not in seen]
         lists = [more for more in extra if isinstance(more, list)]
         records = list({c.get("id") or id(c): c for more in lists for c in more}.values())

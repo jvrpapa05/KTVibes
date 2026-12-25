@@ -76,6 +76,8 @@ class YouTubeErrorTests(unittest.TestCase):
         error = Exception("ERROR: [youtube] kXYiU_JCYtU: Sign in to confirm you’re not a bot. Use --cookies-from-browser")
         self.assertIn('KTVIBES_COOKIES_FROM_BROWSER', youtube.explain(error))
         self.assertEqual(youtube.explain(Exception('HTTP Error 404')), 'HTTP Error 404')
+        gone = Exception('ERROR: [youtube] h9SAUq5-V7o: This video is not available')  # party of 2026-12-25
+        self.assertTrue(youtube.gone(gone)); self.assertNotIn('ERROR', youtube.explain(gone)); self.assertFalse(youtube.gone(error))
         with unittest.mock.patch.dict('os.environ', {'KTVIBES_COOKIES_FROM_BROWSER': 'firefox'}):
             self.assertEqual(youtube.base_options()['cookiesfrombrowser'], ('firefox',))
 
@@ -131,6 +133,19 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state.current["scenery"]["file"], "aaaaaaaaaaa.mp4")   # a lyric or audio video
         state.position = 5; await state.control({'action': 'skip'}); state.transition_until = 0; state.promote()
         self.assertNotIn("scenery", state.current)                              # an official video keeps its own
+
+    async def test_a_failed_song_leaves_the_queue_by_itself(self):
+        # user 2026-12-25: a song YouTube won't play stayed at the top of the queue all night
+        import time
+        state = State(); now = time.time()
+        a = await state.add('aaaaaaaaaaa', 'A', 'Gone', 'Ana'); a.update(status='error', gone=True, failed_at=now - 30)
+        b = await state.add('bbbbbbbbbbb', 'B', 'Maybe later', 'Ben'); b.update(status='error', gone=False, failed_at=now - 90)
+        c = await state.add('ccccccccccc', 'C', 'Fine', 'Cy')
+        self.assertFalse(state.drop_failed())      # everyone gets a moment to read why
+        a['failed_at'] = now - 61
+        self.assertTrue(state.drop_failed()); self.assertEqual([i['title'] for i in state.upcoming if i['status'] == 'error'], ['Maybe later'])
+        b['failed_at'] = now - 301
+        self.assertTrue(state.drop_failed()); self.assertEqual(state.upcoming, [c])
 
     async def test_a_still_picture_always_gets_scenery(self):
         # user 2026-12-25: "Even if it's original, and still picture -> do scenery"

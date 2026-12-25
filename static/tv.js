@@ -534,7 +534,7 @@ function showQueueChange(s){
  const queue=s.upcoming.map(i=>({key:i.key,id:i.id,title:i.title,singer:i.singer,status:i.status})),before=lastQueue;lastQueue=queue;
  if(!before)return;
  const old=new Map(before.map(i=>[i.key,i])),keys=new Set(queue.map(i=>i.key)),stage=s.current?.key;
- const added=queue.find(i=>!old.has(i.key)),removed=before.find(i=>!keys.has(i.key)&&i.key!==stage);
+ const added=queue.find(i=>!old.has(i.key)),removed=before.find(i=>!keys.has(i.key)&&i.key!==stage&&i.status!=='error');
  if(added)return showBadge('+',added.singer?`Queued by ${added.singer}`:'Queued',added.title,null,added.id);
  if(removed)return showBadge('✕','Removed',removed.title,null,removed.id);
  const failed=queue.find(i=>i.status==='error'&&old.get(i.key).status!=='error');
