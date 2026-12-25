@@ -256,3 +256,6 @@ body.still :is(.tv-tools,.tv-bottom,.open-remote){opacity:0;pointer-events:none}
 #beat[hidden]{display:none}
 #beat-dot{width:26vh;height:26vh;border-radius:50%;background:#ffffff14}#beat-dot.on{background:#fff}
 #beat-value{color:var(--muted);font-variant-numeric:tabular-nums}
+/* karaoke-server: a thin dark outline, as on a videoke machine, so blue also reads over a blue sky or a pale video */
+.tv[data-lyrics=two] #lyrics .lyric.past{text-shadow:0 0 .03em #000,0 0 .06em #000,.03em .03em .03em #000,-.03em -.03em .03em #000,.03em -.03em .03em #000,-.03em .03em .03em #000}
+#lyrics .lyric.active{filter:drop-shadow(0 0 .03em #000) drop-shadow(0 2px 4px #000)}
