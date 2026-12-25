@@ -1,6 +1,9 @@
 // karaoke-server (user, 2026-12-25): "if emoji is clicked - even a custom one - it should create the sound it intends to
 // show". Each emoji belongs to a family with one short recording (static/sounds/<family>.mp3, all CC0: see CREDITS.md
 // there), played on the TV under the song. An emoji in no family gets a soft pop.
+// Since 1.51.0 every emoji of the standard has its OWN sound (user, same day: "EACH icon has its own EACH sound"):
+// static/sounds/emoji/<code points>.mp3, listed in sounds/emoji/list.js. The families remain for emojis newer than that list.
+import {EACH} from './sounds/emoji/list.js';
 const FAMILIES={
  clap:'👏 🙌 🫶',
  cheer:'🥳 🤩 🏆 🥇 🏅 🙆 💃 🕺 👯 🤸 🎤 👍 💪 🤟 🤘 ✌ 🫡 👑 🙋 🧑‍🎤 👨‍🎤 👩‍🎤 😎 ⚽ 🏟 💯',
@@ -70,6 +73,8 @@ const plain=text=>text.replace(/[\u{1F3FB}-\u{1F3FF}\uFE0E\uFE0F]/gu,'');
 const LOOKUP=new Map();
 for(const [family,list] of Object.entries(FAMILIES))for(const emoji of list.split(' '))LOOKUP.set(plain(emoji),family);
 export const SOUNDS=[...Object.keys(FAMILIES),'pop'];
+// An emoji's own file: its code points without skin tone, as the files are named.
+export const own=emoji=>{const code=[...plain(String(emoji))].map(c=>c.codePointAt(0).toString(16)).join('-');return EACH.has(code)?`emoji/${code}`:null;};
 // The family of an emoji: itself, else the first known part of a combined one (🧑🏽‍🚀 has its 🚀). Flags get a cheer.
 export function family(emoji){
  const whole=plain(String(emoji));
@@ -142,7 +147,7 @@ function songLevel(){
  const x=new Float32Array(meter.fftSize);meter.getFloatTimeDomainData(x);let sum=0;for(const v of x)sum+=v*v;return db(Math.sqrt(sum/x.length));
 }
 // The four usual ones are ready before the first tap; any other loads on its first use (about 15 KB).
-export function warmCheers(context){for(const name of ['clap','fire','horn','heart','pop'])clip(context,name).catch(()=>{});}
+export function warmCheers(context){for(const name of [...['👏','🔥','🎉','❤️'].map(own),'pop'])if(name)clip(context,name).catch(()=>{});}
 function swell(context,name,crowd,level){
  let s=swells.get(name);const now=context.currentTime;
  if(!s){
@@ -156,7 +161,7 @@ function swell(context,name,crowd,level){
  return true;
 }
 export async function playCheer(context,emoji){
- const name=family(emoji),now=context.currentTime,t=taps.get(name)??{times:[],repeats:-1,last:-9,sound:-9};
+ const name=own(emoji)??family(emoji),now=context.currentTime,t=taps.get(name)??{times:[],repeats:-1,last:-9,sound:-9};
  t.repeats=now-t.last>FORGET?0:t.repeats+1;t.last=now;t.times=[...t.times.filter(x=>now-x<1),now];taps.set(name,t);
  const {repeats}=t,many=t.times.length;
  try{
