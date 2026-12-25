@@ -4,7 +4,9 @@
 
 #backdrop,#scenery{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;background:#000;z-index:-2}#ambient{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;z-index:-2;opacity:.3;filter:saturate(.8)}
 #video-shade{position:fixed;inset:0;background:linear-gradient(#0009,transparent 25%,transparent 40%,#0009 70%,#000e);z-index:-1}.tv{isolation:isolate}.tv.has-video{background:#000}.tv.has-video #performance{align-self:flex-end;padding-bottom:0}.tv.has-video .stage{height:calc(100vh - 150px*var(--ui,1))}  /* the bottom bar floats over the video and fades out, so the lyrics only clear it */.tv.has-video #lyrics{height:min(50vh,calc(25vh*max(1,var(--lyric-scale,1))));padding:7vh 0;mask-image:linear-gradient(transparent,black 18%,black 82%,transparent)}.tv.has-video #lyrics .lyric{font-size:clamp(26px,3.1vw,52px);color:#fff9;text-shadow:0 2px 5px #000,0 0 20px #000}.tv.has-video #lyrics .lyric.active{color:var(--lime)}.tv.has-video #song-title{margin-bottom:0;font-size:16px;color:#fffc}.tv.has-video #song-artist{font-size:10px;margin-bottom:4px}.tv.has-video .tv-bottom{background:#0007;border-top-color:#ffffff20}
-#lyrics .lyric.active{filter:drop-shadow(0 2px 4px #000)}#lyrics .lyric.active .unit{--p:0;background:linear-gradient(90deg,var(--lime) calc(var(--p)*100%),#fff calc(var(--p)*100%));-webkit-background-clip:text;background-clip:text;color:transparent;text-shadow:none}
+/* karaoke-server (user, 2026-12-25): "typically videoke uses Blue not Green in lyrics"; green is for the female part of a duet */
+#lyrics{--sung:#3d9bff}
+#lyrics .lyric.active{filter:drop-shadow(0 2px 4px #000)}#lyrics .lyric.active .unit{--p:0;background:linear-gradient(90deg,var(--sung) calc(var(--p)*100%),#fff calc(var(--p)*100%));-webkit-background-clip:text;background-clip:text;color:transparent;text-shadow:none}
 #lyrics .unit.ruby{display:inline-block}#lyrics rt{display:none;font-family:'Noto Sans','DejaVu Sans',sans-serif;font-size:.32em;font-weight:500;letter-spacing:0;padding-bottom:.3em}[data-guide=latin] #lyrics rt:has(.latin:not(:empty)),[data-guide=hangul] #lyrics rt:has(.hangul:not(:empty)){display:revert}#lyrics rt>span{display:none}[data-guide=latin] #lyrics rt .latin,[data-guide=hangul] #lyrics rt .hangul{display:inline}[data-guide=latin] #lyrics .lyric,[data-guide=hangul] #lyrics .lyric{line-height:1.8}
 /* Scroll mode at the default 150% shows three lines. */
 #lyrics .lyric{font-size:calc(max(20px,2.67vw)*var(--lyric-scale,1.5))}.tv.has-video #lyrics .lyric{font-size:calc(max(22px,2.58vw)*var(--lyric-scale,1.5))}.track{cursor:pointer;padding:8px 0;background-clip:content-box;box-sizing:content-box}
@@ -15,7 +17,7 @@
 /* Empty stage: the song being prepared is the headline. */
 .idle-prep .eyebrow{color:#ffbf80;text-transform:uppercase}.idle-prep h1{font-size:clamp(40px,5vw,84px);letter-spacing:-2px;overflow-wrap:anywhere}.idle-prep .prep-track{height:6px;max-width:560px;margin:0 auto;border-radius:3px}
 /* Count-in before the first line: lyrics fade in, dots above the line count down. */
-#lyrics{transition:opacity .6s}#lyrics.waiting{opacity:0}#lyrics .lyric{position:relative}#lyrics .lyric:not([data-dots=""])[data-dots]::before{content:attr(data-dots);position:absolute;left:0;right:0;bottom:calc(100% - .1em);font-size:.42em;letter-spacing:.5em;padding-left:.5em;line-height:1;color:var(--lime);text-shadow:0 2px 6px #000}
+#lyrics{transition:opacity .6s}#lyrics.waiting{opacity:0}#lyrics .lyric{position:relative}#lyrics .lyric:not([data-dots=""])[data-dots]::before{content:attr(data-dots);position:absolute;left:0;right:0;bottom:calc(100% - .1em);font-size:.42em;letter-spacing:.5em;padding-left:.5em;line-height:1;color:var(--sung);text-shadow:0 2px 6px #000}
 /* Now playing, top left: title · artist on one line at one size, the artist muted; no divider. */
 #now-card:not([hidden]){display:flex;align-items:baseline;gap:.35em;min-width:0;white-space:nowrap;font-size:clamp(20px,1.7vw,30px)}
 .tv #now-card #song-title{flex:0 1 auto;min-width:0;margin:0;color:var(--ink);text-shadow:0 2px 6px #000;overflow:hidden;text-overflow:ellipsis;font-size:1em;line-height:1.2;letter-spacing:-.02em}
@@ -123,7 +125,7 @@ body.intro .title-card :is(h1,p),body.intro .title-card::after{opacity:1;transfo
 .tv[data-lyrics=two] #lyrics .lyric:is(.shown,.leaving){display:block}  /* a leaving line and its replacement share one cell while they cross */
 .tv[data-lyrics=two] #lyrics .lyric[data-slot="0"]{grid-row:1;justify-self:start;text-align:left;transform-origin:left center}
 .tv[data-lyrics=two] #lyrics .lyric[data-slot="1"]{grid-row:2;justify-self:end;text-align:right;transform-origin:right center}
-.tv[data-lyrics=two] #lyrics .lyric.past{color:var(--lime);opacity:1} /* a sung line stays lit until the next line takes its slot */
+.tv[data-lyrics=two] #lyrics .lyric.past{color:var(--sung);opacity:1} /* a sung line stays lit until the next line takes its slot */
 .tv[data-lyrics=two]:is([data-guide=latin],[data-guide=jyutping],[data-guide=hangul]) #lyrics .lyric::after{content:"";display:inline-block;width:0;height:1.56em;vertical-align:text-bottom} /* a line with no guide is as tall as one with, so the lines don't jump */
 .tv[data-lyrics=two] #lyrics .lyric[data-fit=squeeze]{max-width:none;scale:var(--squeeze) 1}
 .tv[data-lyrics=two] #lyrics .lyric[data-fit=wrap]{white-space:normal;text-wrap:balance}
