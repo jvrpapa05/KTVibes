@@ -34,6 +34,16 @@ class Gate(unittest.TestCase):
                 self.timed(**values)
                 self.assertEqual(worker.wrong_lyrics(self.folder, {}), wrong, values)
 
+    def test_a_song_heard_on_time_is_offered_whatever_its_start_looks_like(self):
+        from ktvibes import main
+        folder = self.folder / "song"
+        folder.mkdir()
+        (folder / "meta.json").write_text(json.dumps({"duration": 221, "lyrics_duration": 216}))
+        for on, offered in (([22, 22], True), ([12, 22], False), (None, False)):
+            (folder / "timed.json").write_text(json.dumps({"heard": {"heard": 35, "agree": .9}, "on_time": on, "entry_error": 5.0, "lines": [{"t": 1, "text": "la"}]}))
+            with mock.patch.object(main, "CACHE", self.folder):
+                self.assertEqual(main.lines_up("song"), offered, on)
+
     def test_the_rooms_votes_come_first(self):
         self.timed(on_time=[3, 22])
         with mock.patch.object(worker, "vote_verdict", return_value="confirmed"):

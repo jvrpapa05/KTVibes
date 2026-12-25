@@ -388,6 +388,8 @@ def lines_up(video_id: str) -> bool:
         return verdict == "confirmed"
     if heard.failed(timed.get("heard"), timed.get("on_time")) or heard.mistimed(timed.get("on_time")):
         return False  # karaoke-server: other words are sung than these lyrics say, or at other times (heard.py)
+    if (heard.share(timed.get("on_time")) or 0) >= heard.PLAINLY:
+        return True  # its lines are heard on time: better evidence than the length or the start detector below
     length = meta.get("lyrics_duration")
     if length and abs(float(meta.get("duration") or 0) - float(length)) <= youtube.LYRICS_TOLERANCE:
         return True  # (a matching length with a late timing is caught when the song is prepared: worker.better_timing)
