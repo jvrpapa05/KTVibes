@@ -368,3 +368,5 @@ body.sheet-open .toast.on{transform:translate(-50%,0)}
 .photo-pick[aria-pressed="false"] img{opacity:.25;filter:grayscale(1)}
 .photo-pick[aria-pressed="false"]::after{content:'Left out';width:auto;padding:0 8px;border-radius:999px;background:#000c;color:var(--muted);font-size:11px;font-weight:600}
 .photo-grid .photo-wait{grid-column:1/-1;padding:28px 0;text-align:center;color:var(--muted)}
+/* karaoke-server: Display > Sound delay */
+.delay-note{margin:6px 0 10px;font-size:13px;line-height:1.4;color:var(--muted)}

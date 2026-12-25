@@ -87,7 +87,7 @@ api('/api/config').then(c=>$('remote-url').textContent=$('sticker-url').textCont
 let hiChecked=false;  // karaoke-server: the 4K check runs once per page load
 function render(next){
  if(!hiChecked){hiChecked=true;checkHi();}
- state=next;noteCovers(state);if(state.version)$('app-version').textContent=`v${state.version}`;showPhones(state.phones);showAfter(state);if(restoring){restoring=false;restore(state);}else remember(state);if(state.guide!==guide){if(guide!==undefined)showGuideBadge(state.guide);guide=state.guide;document.body.dataset.guide=guide;}showChanges(state);showQueueChange(state);showPaused(state);document.body.style.setProperty('--lyric-scale',state.lyric_scale??1);document.body.dataset.video=state.current?.onscreen_lyrics?'show':(state.video_mode||'show');document.body.dataset.onscreen=state.current?.onscreen_lyrics?'yes':'no';document.body.dataset.lyrics=state.lyric_mode||'two';document.body.dataset.theme=state.theme||'default';for(const b of document.querySelectorAll('[data-theme-pick]'))b.setAttribute('aria-pressed',b.dataset.themePick===document.body.dataset.theme);showClassicBar(state);showSpecs(state);showBoot();roomClock();serverSkew=state.server_time-Date.now()/1000;$('tv-play').classList.toggle('paused',!state.playing);$('tv-play').setAttribute('aria-label',state.playing?'Pause':'Play');$('tv-guide').textContent=GUIDE_BADGES[state.guide]?.[0]??'Aa';$('tv-guide').hidden=(state.guides||[]).length<2;syncRanges();applyGain();
+ state=next;beatEnds=performance.now()+(state.beat||0)*1000;noteCovers(state);if(state.version)$('app-version').textContent=`v${state.version}`;showPhones(state.phones);showAfter(state);if(restoring){restoring=false;restore(state);}else remember(state);if(state.guide!==guide){if(guide!==undefined)showGuideBadge(state.guide);guide=state.guide;document.body.dataset.guide=guide;}showChanges(state);showQueueChange(state);showPaused(state);document.body.style.setProperty('--lyric-scale',state.lyric_scale??1);document.body.dataset.video=state.current?.onscreen_lyrics?'show':(state.video_mode||'show');document.body.dataset.onscreen=state.current?.onscreen_lyrics?'yes':'no';document.body.dataset.lyrics=state.lyric_mode||'two';document.body.dataset.theme=state.theme||'default';for(const b of document.querySelectorAll('[data-theme-pick]'))b.setAttribute('aria-pressed',b.dataset.themePick===document.body.dataset.theme);showClassicBar(state);showSpecs(state);showBoot();roomClock();serverSkew=state.server_time-Date.now()/1000;$('tv-play').classList.toggle('paused',!state.playing);$('tv-play').setAttribute('aria-label',state.playing?'Pause':'Play');$('tv-guide').textContent=GUIDE_BADGES[state.guide]?.[0]??'Aa';$('tv-guide').hidden=(state.guides||[]).length<2;syncRanges();applyGain();
  const queued=state.upcoming.filter(i=>i.status!=='error');
  // karaoke-server: rebuild only when what it shows changes (a rebuild restarts the scrolling of long titles),
  // and start scrolling the new rows straight away.
@@ -404,8 +404,29 @@ function showTally(between){
  if(v.needed)parts.push(`${v.voted_needed} of ${v.needed} singers voted`);
  const html=parts.join(' · ');if(tally.innerHTML!==html)tally.innerHTML=html;tally.hidden=false;
 }
+// karaoke-server (user, 2026-12-25): a Bluetooth speaker plays late, so everything on screen that follows the song (lyrics,
+// highlight, count-in, video) waits as long: Display > Sound delay on the phones. heardTime: the place in the song the room hears.
+const soundDelay=()=>state?.sound_delay||0,heardTime=()=>Math.max(0,music.currentTime-soundDelay());
+// "Match the sound": a beep every 1.2 s and a dot that flashes when the beep should be heard
+const BEAT=1.2;let beatFrom=null,beatNext=0,beatEnds=0;
+function beatTest(){
+ const on=!!context&&enabled&&performance.now()<beatEnds&&!(state?.current&&state.playing);
+ if($('beat').hidden===on)$('beat').hidden=!on;
+ if(!on){beatFrom=null;return;}
+ const t=context.currentTime;
+ if(beatFrom===null){beatFrom=t+.3;beatNext=0;send({action:'tv_event',value:{kind:'latency',seconds:context.outputLatency||0}});}
+ while(beatFrom+beatNext*BEAT<t+.25){
+  const at=Math.max(t,beatFrom+beatNext++*BEAT),tone=context.createOscillator(),level=context.createGain();
+  tone.frequency.value=1000;level.gain.setValueAtTime(.5,at);level.gain.exponentialRampToValueAtTime(.001,at+.09);
+  tone.connect(level).connect(context.destination);tone.start(at);tone.stop(at+.1);
+ }
+ const since=t-beatFrom-soundDelay();
+ $('beat-dot').classList.toggle('on',since>=0&&since%BEAT<.12);
+ const text=`Sound delay ${soundDelay().toFixed(2)} s`;if($('beat-value').textContent!==text)$('beat-value').textContent=text;
+}
 const COUNT_IN=4;  // seconds before the first line that the lyrics appear
 function frame(now){
+ beatTest();
  if(state){
   const waiting=state.current&&(Date.now()/1000+serverSkew)<state.transition_until;
   $('idle').hidden=!!state.current;$('up-next').hidden=!waiting;$('performance').hidden=!state.current||waiting;
@@ -421,16 +442,16 @@ function frame(now){
   video.hidden=!showVideo()||!!waiting||!!video.error;
   const sceneryShown=showScenery(!!waiting);
   // karaoke-server: singing with no lyric line for it (the lyrics file is incomplete): say so, so it isn't a blank
-  {const t=music.currentTime,gap=!waiting&&(state.current?.uncovered||[]).some(([a,b])=>t>=a&&t<b);if($('lyrics-gap').hidden===gap)$('lyrics-gap').hidden=!gap;}
+  {const t=heardTime(),gap=!waiting&&(state.current?.uncovered||[]).some(([a,b])=>t>=a&&t<b);if($('lyrics-gap').hidden===gap)$('lyrics-gap').hidden=!gap;}
   $('video-shade').hidden=video.hidden&&!sceneryShown;
   if(state.current&&!waiting&&enabled&&state.playing)start();
-  if(showVideo()&&!waiting&&!buffering&&!music.paused&&state.playing&&video.readyState>=3){
+  if(showVideo()&&!waiting&&!buffering&&!music.paused&&state.playing&&video.readyState>=3&&!(video.paused&&video.currentTime<.05&&music.currentTime<soundDelay())){
    // karaoke-server: catch up gently. A small drift is fixed by playing the video up to 10% faster or slower,
    // which you can't see; only a big one (over 1.5 s) jumps. Every jump makes the browser re-decode from the
    // last keyframe, so on a slower TV jumping at 0.12 s kept stalling the video and drifting it again.
-   const drift=music.currentTime-video.currentTime,speed=state.speed??1;
+   const drift=heardTime()-video.currentTime,speed=state.speed??1;
    // karaoke-server: after a jump ahead (below), the video waits on its first frame there until the music arrives
-   if(videoHold!==null&&music.currentTime<videoHold&&drift<0&&drift>-videoLead-1){if(!video.paused)video.pause();}
+   if(videoHold!==null&&heardTime()<videoHold&&drift<0&&drift>-videoLead-1){if(!video.paused)video.pause();}
    else{
    videoHold=null;
    if(Math.abs(drift)>1.5){
@@ -438,7 +459,7 @@ function frame(now){
     // takes seconds, so by then the music was ahead again and the video jumped again, all song long (1.47.0, Photograph:
     // never shown). So off the LAN, a jump to a part not yet downloaded lands a few seconds ahead and waits there; a
     // jump that still came too late lands further ahead next time.
-    const target=music.currentTime,ready=[...Array(video.buffered.length).keys()].some(i=>video.buffered.start(i)<=target&&target+1<video.buffered.end(i));
+    const target=heardTime(),ready=[...Array(video.buffered.length).keys()].some(i=>video.buffered.start(i)<=target&&target+1<video.buffered.end(i));
     if(PUBLIC_ROUTE&&!ready){
      videoLead=performance.now()-lastVideoJump<15000?Math.min(videoLead*1.5,12):VIDEO_LEAD;lastVideoJump=performance.now();
      videoHold=target+videoLead;video.currentTime=videoHold;
@@ -458,7 +479,7 @@ function frame(now){
     const t=music.currentTime,ready=[...Array(voice.buffered.length).keys()].some(i=>voice.buffered.start(i)<=t&&t+0.5<voice.buffered.end(i));
     if(ready||performance.now()-lastVoiceSeek>3000){voice.currentTime=t;lastVoiceSeek=performance.now();}
    }
-   const time=music.currentTime+state.offset;const lines=lyrics;let index=-1;
+   const time=music.currentTime-soundDelay()+state.offset;const lines=lyrics;let index=-1;
    // Lines switch on their sung words (start), so a stamp never cuts off the previous line's last word.
    for(let i=0;i<lines.length&&startOf(i)<=time;i++)index=i;
    // The breather hides this panel: wait for layout before measuring a line.
@@ -518,6 +539,7 @@ const pct=v=>`${Math.round(v*100)}%`,signed=(v,digits=0)=>`${v>0?'+':v<0?'−':'
  speed:v=>['⏱','Speed',pct(v),[0,v-0.5]],
  key:v=>[v>0?'♯':v<0?'♭':'♮','Key',signed(v),[.5,.5+v/12]],
  offset:v=>['⇆','Lyric timing',`${signed(v,1)}s`,[.5,.5+Math.max(-.5,Math.min(.5,v/10))]],
+ sound_delay:v=>['⇆','Sound delay',`${v.toFixed(2)} s`,[0,v]],
  lyric_scale:v=>['Aa','Lyric size',pct(v),[0,(v-0.6)/1.9]],
  video_mode:v=>['▣','Video',{show:'Shown',blur:'Blurred',hide:'Hidden'}[v]],
  lyric_mode:v=>['≡','Lyrics',{scroll:'Scrolling',two:'Two lines',off:'Hidden'}[v]]};

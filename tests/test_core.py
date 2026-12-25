@@ -134,6 +134,21 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         state.position = 5; await state.control({'action': 'skip'}); state.transition_until = 0; state.promote()
         self.assertNotIn("scenery", state.current)                              # an official video keeps its own
 
+    async def test_sound_delay_belongs_to_the_room(self):
+        # user 2026-12-25: the speaker is on Bluetooth; one delay for every song and singer
+        state = State(); state.wake = asyncio.Event()
+        for sent, kept in ((.17, .15), (5, 1.0), (-1, 0.0), (.2, .2)):
+            await state.control({'action': 'sound_delay', 'value': sent}); self.assertEqual(state.snapshot()['sound_delay'], kept)
+        with self.assertRaises(ValueError):
+            await state.control({'action': 'beat', 'value': 'on'})  # no TV with sound
+        state.player, state.audio = object(), True
+        await state.control({'action': 'beat', 'value': 'on'}); self.assertGreater(state.snapshot()['beat'], 80)
+        state.current, state.playing = {'id': 'aaaaaaaaaaa', 'key': 'k', 'title': 'T', 'artist': 'A', 'lyrics': []}, True
+        self.assertEqual(state.snapshot()['beat'], 0)   # never over a song
+        with tempfile.TemporaryDirectory() as folder:
+            state.current = None; state.path = Path(folder) / 'queue.json'; state.save()
+            again = State(); again.restore(state.path); self.assertEqual(again.sound_delay, .2)
+
     async def test_a_failed_song_leaves_the_queue_by_itself(self):
         # user 2026-12-25: a song YouTube won't play stayed at the top of the queue all night
         import time
@@ -363,7 +378,7 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValidationError):
             Song(id='abcdefghijk', artist='Queen', title='Song', singer='x' * 41)
 
-    async def test_each_singer_gets_their_own_mix_and_key_and_a_new_name_starts_at_10_percent_vocals(self):
+    async def test_each_singer_gets_their_own_mix_and_a_new_name_starts_at_10_percent_vocals(self):
         # karaoke-server: each song plays with its singer's settings. A new name starts at 10% guide vocals (user,
         # 2026-11-28: "at new username creation"), so every new singer hears that the voice can be taken out.
         with tempfile.TemporaryDirectory() as folder:
@@ -381,23 +396,23 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
             await sing('aaaaaaaaaaa', 'Anna')
             await state.control({'action': 'vocal', 'value': 1})
             self.assertEqual(state.vocal, 1)                       # Anna's choice, kept for her songs
-            await state.control({'action': 'key', 'value': -2})
+            await state.control({'action': 'music', 'value': 0.2})
             await sing('bbbbbbbbbbb', 'Bea')
-            self.assertEqual((state.vocal, state.key, state.speed), (0.5, 0, 1.0))  # a first-timer starts from the defaults
+            self.assertEqual((state.vocal, state.music, state.speed), (0.5, 1.0, 1.0))  # a first-timer starts from the defaults
             await state.control({'action': 'vocal', 'value': 0.3})
             await state.control({'action': 'speed', 'value': 0.9})
-            await state.control({'action': 'key', 'value': 1})
+            await state.control({'action': 'music', 'value': 0.9})
             await sing('ccccccccccc', 'anna')  # same singer, any case
-            self.assertEqual((state.vocal, state.key, state.speed), (1, -2, 1.0))
+            self.assertEqual((state.vocal, state.music, state.speed), (1, 0.2, 1.0))
             await sing('ddddddddddd', 'Bea')
-            self.assertEqual((state.vocal, state.key, state.speed), (0.3, 1, 1.0))  # karaoke-server: speed removed, always 100%
+            self.assertEqual((state.vocal, state.music, state.speed), (0.3, 0.9, 1.0))  # karaoke-server: speed removed, always 100%
             await sing('eeeeeeeeeee', '')  # no name: the defaults, nothing saved
-            await state.control({'action': 'key', 'value': 4})
-            self.assertEqual((state.key, state.profiles['bea']['key']), (4, 1))
+            await state.control({'action': 'music', 'value': 0.4})
+            self.assertEqual((state.music, state.profiles['bea']['music']), (0.4, 0.9))
             self.assertEqual(state.vocal, 0.5)                     # a song without a name: the defaults
             await state.broadcast()
             again = State(); again.restore(path, seed=lambda: {})
-            self.assertEqual({k: again.profiles['anna'][k] for k in ('key', 'speed')}, {'key': -2, 'speed': 1.0})
+            self.assertEqual({k: again.profiles['anna'][k] for k in ('music', 'speed')}, {'music': 0.2, 'speed': 1.0})
             self.assertEqual(state.snapshot()['defaults']['vocal'], 0.5)
 
     async def test_singer_profile_covers_display_settings_too(self):
@@ -420,7 +435,7 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state.profiles['bea']['video_mode'], 'show')
 
     async def test_a_phone_edits_its_own_profile_not_the_singer_on_stage(self):
-        # karaoke-server: PC changes the key and the vocals during Vince's song: they are saved for PC's songs;
+        # karaoke-server: PC changes the music and the vocals during Vince's song: they are saved for PC's songs;
         # Vince's song and profile don't change.
         state = State()
         state.claim_singer('Vince', 'phone-v'); state.claim_singer('PC', 'phone-pc')
@@ -428,19 +443,19 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         (await state.add('bbbbbbbbbbb', 'A', 'S', 'PC'))['status'] = 'ready'
         state.promote()
         await state.control({'action': 'vocal', 'value': 0.2, 'singer': 'Vince', 'device': 'phone-v'})  # Vince, live
-        await state.control({'action': 'key', 'value': 1, 'singer': 'Vince', 'device': 'phone-v'})
+        await state.control({'action': 'music', 'value': 0.1, 'singer': 'Vince', 'device': 'phone-v'})
         await state.control({'action': 'vocal', 'value': 0.51, 'singer': 'PC', 'device': 'phone-pc'})   # PC: saved for later
-        await state.control({'action': 'key', 'value': 3, 'singer': 'pc', 'device': 'phone-pc'})        # PC: saved for later
-        self.assertEqual((state.vocal, state.key), (0.2, 1))         # Vince's song keeps sounding as Vince set it
-        self.assertEqual(state.profiles['vince']['key'], 1)
-        self.assertEqual(state.profiles['pc']['key'], 3)
+        await state.control({'action': 'music', 'value': 0.3, 'singer': 'pc', 'device': 'phone-pc'})        # PC: saved for later
+        self.assertEqual((state.vocal, state.music), (0.2, 0.1))         # Vince's song keeps sounding as Vince set it
+        self.assertEqual(state.profiles['vince']['music'], 0.1)
+        self.assertEqual(state.profiles['pc']['music'], 0.3)
         self.assertEqual(state.profiles['pc']['vocal'], 0.51)
         self.assertIn('profiles', state.snapshot())
         state.advance()                                               # PC's turn: PC's settings load
-        self.assertEqual((state.vocal, state.key), (0.51, 3))
+        self.assertEqual((state.vocal, state.music), (0.51, 0.3))
         with self.assertRaisesRegex(ValueError, 'reload'):            # a phone that doesn't hold the name can't edit it
-            await state.control({'action': 'key', 'value': 5, 'singer': 'Vince', 'device': 'phone-pc'})
-        self.assertEqual(state.profiles['vince']['key'], 1)
+            await state.control({'action': 'music', 'value': 0.5, 'singer': 'Vince', 'device': 'phone-pc'})
+        self.assertEqual(state.profiles['vince']['music'], 0.1)
 
     async def test_accounts_are_deleted_three_hours_after_they_were_made(self):
         # karaoke-server (user, 2026-11-28): the name and its settings go; the same name then starts from the defaults.
@@ -450,19 +465,19 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state.account_left('ana'), queue.ACCOUNT_LIFE)
         (await state.add('aaaaaaaaaaa', 'A', 'S', 'Ana'))['status'] = 'ready'
         state.promote()
-        await state.control({'action': 'key', 'value': 2, 'singer': 'Ana', 'device': 'phone-a'})
-        self.assertEqual(state.profiles['ana']['key'], 2)
+        await state.control({'action': 'music', 'value': 0.2, 'singer': 'Ana', 'device': 'phone-a'})
+        self.assertEqual(state.profiles['ana']['music'], 0.2)
         state.singers['ana']['since'] -= queue.ACCOUNT_LIFE - 60      # 2 h 59 min old: using the name does not renew it
         self.assertEqual(state.claim_singer('Ana', 'phone-a', keep=True), 'Ana')
         self.assertEqual(state.claim_singer('Ana B', 'phone-a'), 'Ana B')  # nor does a new name
         self.assertLessEqual(state.account_left('Ana B'), 60)
-        self.assertEqual(state.profiles['ana b']['key'], 2)
+        self.assertEqual(state.profiles['ana b']['music'], 0.2)
         state.singers['ana b']['since'] -= 61
         with self.assertRaisesRegex(ValueError, '3 hours'):           # the phone's stored name is not taken again silently
             state.claim_singer('Ana B', 'phone-a', keep=True)
         self.assertEqual((state.singers, state.profiles), ({}, {}))
         with self.assertRaisesRegex(ValueError, 'reload'):
-            await state.control({'action': 'key', 'value': 1, 'singer': 'Ana B', 'device': 'phone-a'})
+            await state.control({'action': 'music', 'value': 0.1, 'singer': 'Ana B', 'device': 'phone-a'})
         self.assertEqual(state.claim_singer('Ana B', 'phone-b'), 'Ana B')  # typed again (by anyone): a new account
         self.assertEqual(state.account_left('Ana B'), queue.ACCOUNT_LIFE)
         (await state.add('bbbbbbbbbbb', 'A', 'S', 'Ana B'))['status'] = 'ready'

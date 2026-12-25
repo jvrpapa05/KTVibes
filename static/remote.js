@@ -145,6 +145,7 @@ function showControls(before){
  $('scrub').max=state.current?.duration||1;
  // karaoke-server: guide vocals and music are tapped up and down in 10% steps, like lyric size (user, 2026-12-01: no presets)
  for(const id of ['vocal','music']){$(`${id}-value`).textContent=`${Math.round(v[id]*100)}%`;$(`${id}-down`).disabled=v[id]<=1e-9;$(`${id}-up`).disabled=v[id]>=1-1e-9;}
+ showDelay();
  // karaoke-server: lyric size is tapped up and down in 10% steps (user, 2026-11-22: easier than a slider)
  $('lyric-scale-value').textContent=`${Math.round(v.lyric_scale*100)}%`;$('size-down').disabled=v.lyric_scale<=0.6+1e-9;$('size-up').disabled=v.lyric_scale>=2.5-1e-9;
  for(const seg of SEGMENTED){
@@ -173,6 +174,17 @@ addEventListener('resize',()=>SEGMENTED.forEach(placePill));
 {const sized=new ResizeObserver(entries=>entries.forEach(entry=>placePill(entry.target)));SEGMENTED.forEach(seg=>sized.observe(seg));}
 // karaoke-server: the Fix lyrics section is gone (user, 2026-11-22: "the party is for fun"); votes catch bad lyrics now
 const sizeStep=delta=>{const now=view()?.lyric_scale??1;haptic(6);send({action:'lyric_scale',value:Math.round(Math.max(0.6,Math.min(2.5,now+delta))*10)/10});};
+// karaoke-server (user, 2026-12-25): the speaker's delay, and the test on the TV that finds it
+const delayStep=delta=>{haptic(6);send({action:'sound_delay',value:Math.round(Math.max(0,Math.min(1,(state?.sound_delay||0)+delta))*20)/20});};
+$('delay-down').onclick=()=>delayStep(-0.05);$('delay-up').onclick=()=>delayStep(0.05);
+let beatOn=false,beatTimer=null;
+$('beat-go').onclick=()=>{haptic(8);send({action:'beat',value:beatOn?'off':'on'});};
+function showDelay(){
+ const v=state.sound_delay||0;$('delay-value').textContent=`${v.toFixed(2)} s`;$('delay-down').disabled=v<=0;$('delay-up').disabled=v>=1;
+ beatOn=state.beat>0;clearTimeout(beatTimer);if(beatOn)beatTimer=setTimeout(()=>{state.beat=0;showDelay();},state.beat*1000);
+ $('beat-go').textContent=beatOn?'Done':'Match the sound';
+ $('delay-note').textContent=beatOn?`Tap + or − until the dot on the TV flashes exactly with the beep.${state.tv_latency>=.03?` The TV itself says about ${state.tv_latency.toFixed(2)} s.`:''}`:'For a Bluetooth speaker: lyrics and video wait for the sound.';
+}
 $('size-down').onclick=()=>sizeStep(-0.1);$('size-up').onclick=()=>sizeStep(0.1);
 function openSheet(){document.body.classList.add('sheet-open');$('sheet').inert=false;haptic(8);requestAnimationFrame(()=>SEGMENTED.forEach(placePill));}
 function closeSheet(){document.body.classList.remove('sheet-open');$('sheet').inert=true;}

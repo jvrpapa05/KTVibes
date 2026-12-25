@@ -58,6 +58,7 @@ ACCOUNT_LIFE = float(os.environ.get("KTVIBES_ACCOUNT_LIFE") or 3 * 3600)  # seco
 EXPIRED = "Names are kept for 3 hours. Enter your name to keep singing."
 # karaoke-server: every room setting a singer can set is part of their profile. Not the song position, and not the
 # lyric timing nudge (offset): that corrects the song itself and is kept per song in meta.json.
+BEAT_SECONDS = 90  # karaoke-server: the "Match the sound" test stops by itself
 GONE_KEEP, FAILED_KEEP, GONE_LIFE = 60, 300, 86400  # karaoke-server: seconds a failed song stays in the queue; how long search leaves it out
 PROFILE = ("vocal", "music", "key", "speed", "lyric_scale", "video_mode", "lyric_mode")
 # karaoke-server (user, 2026-11-28): what a new name starts with. Guide vocals at 10%, so every new singer hears that
@@ -110,6 +111,9 @@ class State:
         self.room_ends = None  # unix time a Classic room's singing time runs out
         self.speed = 1.0  # playback tempo, 0.5-1.5; pitch is kept
         self.key = 0  # pitch shift in semitones, -6..+6
+        # karaoke-server (user, 2026-12-25): seconds the speaker (Bluetooth) is behind the TV; lyrics, highlight and video
+        # wait that long. It belongs to the room, not to a song or a singer. beat_until: the "Match the sound" test runs.
+        self.sound_delay, self.tv_latency, self.beat_until = 0.0, 0.0, 0.0
         self.gone = {}  # karaoke-server: video id -> when YouTube said it can't be played; not offered again for a day
         self.seek_id = 0
         self.position = 0.0
@@ -143,6 +147,10 @@ class State:
             return list(GUIDES)
         return ["off"] + [mode for index, mode in ((3, "latin"), (5, "jyutping"), (4, "hangul")) if any(len(u) > index and u[index] for u in units)]
 
+    def beat_left(self):
+        """Seconds the "Match the sound" test still runs; never over a playing song."""
+        return 0 if self.current and self.playing else round(max(0, self.beat_until - time.time()), 1)
+
     def time_up(self):
         return self.room_ends is not None and time.time() >= self.room_ends
 
@@ -150,7 +158,7 @@ class State:
         """Lyrics are large and only the TV draws them, so broadcasts leave them out (see broadcast)."""
         brief = lambda item: item if lyrics or item is None else {k: v for k, v in item.items() if k != "lyrics"}
         return {"current": brief(self.current), "upcoming": [brief(i) for i in self.upcoming], "playing": self.playing,
-                "offset": self.offset, "vocal": self.vocal, "music": self.music, "guide": self.guide, "guides": self.guides(), "lyric_scale": self.lyric_scale, "video_mode": self.video_mode, "lyric_mode": self.lyric_mode, "lyric_video": self.lyric_video, "family": self.family, "theme": self.theme, "room_ends": self.room_ends, "time_up": self.time_up(), "profiles": self.profiles, "defaults": DEFAULTS, "speed": self.speed, "key": self.key, "seek_id": self.seek_id, "position": self.position,
+                "offset": self.offset, "vocal": self.vocal, "music": self.music, "guide": self.guide, "guides": self.guides(), "lyric_scale": self.lyric_scale, "video_mode": self.video_mode, "lyric_mode": self.lyric_mode, "lyric_video": self.lyric_video, "family": self.family, "sound_delay": self.sound_delay, "tv_latency": self.tv_latency, "beat": self.beat_left(), "theme": self.theme, "room_ends": self.room_ends, "time_up": self.time_up(), "profiles": self.profiles, "defaults": DEFAULTS, "speed": self.speed, "key": self.key, "seek_id": self.seek_id, "position": self.position,
                 "transition_until": self.transition_until, "server_time": time.time(),
                 "player_connected": self.player is not None, "player_audio": self.player is not None and self.audio,
                 "revision": self.revision, "build": self.build, "version": VERSION, "phones": sum(role == "remote" for role in self.clients.values()),
@@ -261,6 +269,8 @@ class State:
         self.singers = saved["singers"] if isinstance(saved.get("singers"), dict) else {}
         self.profiles = saved["profiles"] if isinstance(saved.get("profiles"), dict) else {}
         self.lyric_video = saved.get("lyric_video") if saved.get("lyric_video") in DISPLAY["lyric_video"] else "scenery"
+        delay = saved.get("sound_delay")
+        self.sound_delay = max(0.0, min(1.0, float(delay))) if isinstance(delay, (int, float)) else 0.0
         self.family = saved.get("family") if saved.get("family") in DISPLAY["family"] else "off"
         self.tv_codecs = [c for c in saved.get("tv_codecs") or [] if c in ("av1", "vp9")]  # karaoke-server: see tv_event "codecs"
         self.room_ends = float(saved["room_ends"]) if self.theme == "classic" and isinstance(saved.get("room_ends"), (int, float)) else None
@@ -284,7 +294,7 @@ class State:
         brief = lambda i: {"id": i["id"], "artist": i["artist"], "title": i["title"], "singer": i.get("singer", ""), "device": self.owners.get(i["key"], "")}
         data = {"current": self.current and {**brief(self.current), "position": self.position},
                 "upcoming": [brief(i) for i in self.upcoming if i["status"] != "error"], "played": self.played,
-                "theme": self.theme, "room_ends": self.room_ends, "singers": self.singers, "profiles": self.profiles, "lyric_video": self.lyric_video, "family": self.family, "tv_codecs": self.tv_codecs, "turns": self.turns}
+                "theme": self.theme, "room_ends": self.room_ends, "singers": self.singers, "profiles": self.profiles, "lyric_video": self.lyric_video, "family": self.family, "sound_delay": self.sound_delay, "tv_codecs": self.tv_codecs, "turns": self.turns}
         temporary = self.path.with_suffix(".tmp")
         temporary.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         temporary.replace(self.path)
@@ -637,6 +647,10 @@ class State:
                     self.tv_codecs = codecs
                     logging.getLogger("uvicorn.error").info("TV plays 4K in: %s", ", ".join(codecs) or "nothing")
                     self.save()
+            if sender is self.player and isinstance(value, dict) and value.get("kind") == "latency":
+                # what the browser believes its speaker lags; a hint next to the setting (often wrong over Bluetooth)
+                self.tv_latency = round(max(0.0, min(1.0, number(value.get("seconds", 0)))), 2)
+                await self.broadcast(persist=False)
             if sender is self.player and isinstance(value, dict):
                 metrics.record("tv_" + str(value.get("kind", "event"))[:30], **{k: v for k, v in value.items() if k != "kind" and isinstance(v, (int, float, str, bool))})
             return
@@ -720,6 +734,19 @@ class State:
             if sender is not self.player:
                 return
             self.audio = message.get("value") is True
+        elif action == "sound_delay":
+            self.sound_delay = round(max(0, min(1, number(message.get("value")))) * 20) / 20
+            if self.beat_left():
+                self.beat_until = time.time() + BEAT_SECONDS
+        elif action == "beat":
+            if message.get("value") == "off":
+                self.beat_until = 0.0
+            elif self.current and self.playing:
+                raise ValueError("Pause the song first, then match the sound")
+            elif not (self.player and self.audio):
+                raise ValueError("Turn on the sound on the TV first")
+            else:
+                self.beat_until = time.time() + BEAT_SECONDS
         elif action == "offset":
             self.offset = max(-30, min(30, self.offset + number(message.get("delta", 0))))
             self.remember_offset()
