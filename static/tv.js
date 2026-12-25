@@ -1,5 +1,5 @@
 import {$,el,connect,api,clock,throttle,prepLabel,syncRanges,REDUCED,thumbnail,noteCovers,newSongs,marquees,prepPercent} from './shared.js';
-import {playCheer,warmCheers} from './cheers.js';
+import {listenTo,playCheer,warmCheers} from './cheers.js';
 const music=$('instrumental'),voice=$('vocals'),video=$('backdrop');
 video.muted=true;
 // karaoke-server: opened through the public name (not the LAN), each connection through the tunnel is slow, so videos
@@ -345,6 +345,7 @@ async function enableSound(){
    let out=context.destination;
    try{await context.audioWorklet.addModule('/static/pitch.js');shifter=new AudioWorkletNode(context,'pitch-shifter',{outputChannelCount:[2]});shifter.connect(out);out=shifter;}catch(e){console.warn('Key change unavailable',e);}
    context.createMediaElementSource(music).connect(musicGain).connect(out);context.createMediaElementSource(voice).connect(voiceGain).connect(out);applyGain();
+   listenTo(context,musicGain,voiceGain);  // karaoke-server: emoji sounds stay under the song
   }
   await context.resume();enabled=true;warmCheers(context);send({action:'audio',value:true});$('enable').hidden=true;$('audio-error').textContent='';
  }catch(e){$('audio-error').textContent=e.message;}
