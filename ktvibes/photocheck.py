@@ -64,7 +64,10 @@ def _load():
     from timm.models import get_pretrained_cfg
     from transformers import AutoModelForImageClassification
     _device = "cpu"  # ~0.3 s a photo on the CPU, so it never holds GPU memory (which the idle restart frees)
-    _model = AutoModelForImageClassification.from_pretrained(download()).to(_device).eval()
+    # dtype: the weights are stored in bfloat16, and transformers would make that the whole process's default while it
+    # loads: an aligner created in those seconds came out in bfloat16 and failed for every song until the next restart
+    # (party of 2026-12-24). So it is loaded in float32, then converted to the precision it was made for.
+    _model = AutoModelForImageClassification.from_pretrained(download(), dtype=torch.float32).to(_device, torch.bfloat16).eval()
     # the model card's preprocessing: EVA02's own (448 px, bicubic, CLIP mean/std)
     _transform = create_transform(**resolve_data_config(get_pretrained_cfg("eva02_base_patch14_448.mim_in22k_ft_in22k_in1k").__dict__))
     log.info("Photo check ready on %s (refuses %s or worse at >= %.2f)", _device, LEVEL, LIMIT)

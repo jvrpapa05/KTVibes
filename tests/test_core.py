@@ -4,6 +4,7 @@ os.environ.setdefault('KTVIBES_LYRICS_CHECK', 'off')  # karaoke-server: no Whisp
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import time
 import unittest
@@ -477,69 +478,6 @@ b'\xff\xd8\xff' + b'0' * 100, 'image/jpeg', 'Vince', 'phone-v')
         await state.control({'action': 'hide', 'id': shout['id']})
         self.assertEqual(sent[-1], (tv, {'type': 'hide', 'id': shout['id']}))
 
-    async def test_a_phone_score_counts_only_from_the_singers_own_phone_once(self):
-        # karaoke-server (experimental): sing.js sends one score as the song leaves the stage; the TV shows it while the
-        # countdown is held; another phone, or another song, can't score it
-        import ktvibes.queue as q
-        state = State(); state.claim_singer('Ana', 'phone-a'); state.claim_singer('Ben', 'phone-b')
-        async def fake_broadcast(persist=True): pass
-        state.broadcast = fake_broadcast
-        a = await state.add('abcdefghijk', 'A', 'First', 'Ana'); a['status'] = 'ready'
-        b = await state.add('bcdefghijkl', 'B', 'Second', 'Ben'); b['status'] = 'ready'
-        state.promote(); self.assertIs(state.current, a)
-        await state.control({'action': 'ended', 'key': a['key']})
-        self.assertIs(state.current, b)
-        with self.assertRaisesRegex(ValueError, "singer's own phone"):
-            await state.control({'action': 'score', 'key': a['key'], 'value': 90, 'singer': 'Ben', 'device': 'phone-b'})
-        with self.assertRaisesRegex(ValueError, 'Pick your name'):
-            await state.control({'action': 'score', 'key': a['key'], 'value': 90, 'singer': 'Ana', 'device': 'phone-b'})
-        await state.control({'action': 'score', 'key': a['key'], 'value': 187.4, 'pitch': 0.8, 'sung': 0.9, 'singer': 'ana', 'device': 'phone-a'})
-        self.assertEqual({k: state.score[k] for k in ('singer', 'title', 'value')}, {'singer': 'Ana', 'title': 'First', 'value': 100})
-        self.assertGreaterEqual(state.transition_until, state.score['at'] + q.SCORE_SHOW - 0.01)
-        self.assertEqual(state.snapshot()['score']['value'], 100)
-        await state.control({'action': 'score', 'key': a['key'], 'value': 10, 'singer': 'Ana', 'device': 'phone-a'})
-        self.assertEqual(state.score['value'], 100)  # once per song
-        with self.assertRaisesRegex(ValueError, "singer's own phone"):
-            await state.control({'action': 'score', 'key': 'no-such-song', 'value': 50, 'singer': 'Ana', 'device': 'phone-a'})
-        state.score['at'] -= q.SCORE_KEEP + 1
-        self.assertIsNone(state.snapshot()['score'])
-
-    async def test_the_live_mic_handshake_passes_between_the_singers_phone_and_the_tv(self):
-        # karaoke-server (experimental): only the singer of the song on stage; the TV answers that phone only
-        state = State(); state.claim_singer('Ana', 'phone-a'); state.claim_singer('Ben', 'phone-b')
-        a = await state.add('abcdefghijk', 'A', 'First', 'Ana'); a['status'] = 'ready'; state.promote()
-        tv, phone_a, phone_b, sent = 'tv', 'ws-a', 'ws-b', []
-        async def fake_send(ws, message):
-            sent.append((ws, message)); return True
-        state.send = fake_send; state.player = tv; state.clients = {tv: 'tv', phone_a: 'remote', phone_b: 'remote'}
-        with self.assertRaisesRegex(ValueError, 'singer of the song on stage'):
-            await state.control({'action': 'mic', 'data': {'sdp': {'type': 'offer'}}, 'singer': 'Ben', 'device': 'phone-b'}, phone_b)
-        await state.control({'action': 'mic', 'data': {'sdp': {'type': 'offer', 'sdp': 'v=0'}}, 'singer': 'Ana', 'device': 'phone-a'}, phone_a)
-        self.assertEqual(sent[-1], (tv, {'type': 'mic', 'device': 'phone-a', 'singer': 'Ana', 'key': a['key'], 'data': {'sdp': {'type': 'offer', 'sdp': 'v=0'}}}))
-        await state.control({'action': 'mic', 'device': 'phone-a', 'data': {'sdp': {'type': 'answer'}}}, tv)
-        self.assertEqual(sent[-1], (phone_a, {'type': 'mic', 'data': {'sdp': {'type': 'answer'}}}))
-        count = len(sent)
-        await state.control({'action': 'mic', 'device': 'phone-a', 'data': {'x': 'y' * 30000}}, tv)  # too big: dropped
-        self.assertEqual(len(sent), count)
-
-    def test_the_melody_is_read_from_the_vocals(self):
-        # karaoke-server (experimental): melody.json holds the sung pitch every 40 ms (tenths of a MIDI note), 0 when silent
-        import numpy as np, soundfile
-        from ktvibes import melody
-        with tempfile.TemporaryDirectory() as temp:
-            folder = Path(temp); rate = 16000; t = np.arange(rate) / rate
-            tone = 0.3 * np.sin(2 * np.pi * 440 * t)  # A4 = MIDI 69 for 1 s, then 1 s of silence
-            soundfile.write(folder / 'vocals.wav', np.concatenate([tone, np.zeros(rate)]), rate)
-            self.assertTrue(melody.ensure(folder, folder / 'vocals.wav'))
-            data = json.loads((folder / melody.FILE).read_text())
-            notes = data['notes']; middle = notes[5:20]; tail = notes[30:]
-            self.assertEqual(data['hop'], 0.04)
-            self.assertTrue(all(abs(n - 690) <= 2 for n in middle), middle)
-            self.assertTrue(all(n == 0 for n in tail), tail)
-            stamp = (folder / melody.FILE).stat().st_mtime
-            self.assertTrue(melody.ensure(folder, folder / 'vocals.wav'))  # kept: read once per song
-            self.assertEqual((folder / melody.FILE).stat().st_mtime, stamp)
-
     async def test_the_tv_says_which_4k_codecs_it_plays_and_it_is_remembered(self):
         # karaoke-server: only the TV's report counts (not a phone's), unknown codecs are dropped, and it survives a restart
         with tempfile.TemporaryDirectory() as temp:
@@ -623,6 +561,18 @@ b'\xff\xd8\xff' + b'0' * 100, 'image/jpeg', 'Vince', 'phone-v')
         with self.assertRaisesRegex(ValueError, "couldn't be read"):
             photocheck.nsfw_score(b'\xff\xd8\xffnot really a jpeg')
 
+    def test_loading_the_photo_check_leaves_other_models_their_precision(self):
+        # party of 2026-12-24: it loaded in bfloat16 and, for those seconds, made that the default of the whole process;
+        # the lyric aligner created meanwhile then failed for every song
+        import torch
+        from transformers import AutoModelForImageClassification
+        from ktvibes import photocheck
+        with unittest.mock.patch.object(AutoModelForImageClassification, 'from_pretrained') as load, \
+             unittest.mock.patch.object(photocheck, 'download', return_value='x'), \
+             unittest.mock.patch.multiple(photocheck, _model=None, _transform=None, _device='cpu'):
+            photocheck._load()
+        self.assertIs(load.call_args.kwargs['dtype'], torch.float32)
+
     async def test_queue_plays_in_order_and_cannot_be_reordered(self):
         # karaoke-server: first come, first served.
         state = State()
@@ -634,6 +584,26 @@ b'\xff\xd8\xff' + b'0' * 100, 'image/jpeg', 'Vince', 'phone-v')
         with self.assertRaisesRegex(ValueError, "can't be removed"):    # and it is read-only: no removing either
             await state.control({'action': 'remove', 'key': a['key']})
         self.assertEqual(len(state.upcoming), 2)
+
+    def test_a_still_picture_is_told_from_a_moving_video(self):
+        # karaoke-server (user 2026-12-25): a video that never moves gets scenery
+        from ktvibes import still
+        with tempfile.TemporaryDirectory() as temp:
+            def make(name, source):
+                path = Path(temp) / name
+                subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", source, '-t', '60', '-c:v', 'libx264', '-preset', 'ultrafast',
+                                '-pix_fmt', 'yuv420p', '-g', '20', str(path)], check=True)
+                return path
+            cover = make('cover.mp4', 'smptebars=size=320x180:rate=10')
+            moving = make('moving.mp4', 'testsrc2=size=320x180:rate=10')
+            words = make('words.mp4', "color=c=navy:size=320x180:rate=10,drawbox=x='40':y=80:w=120:h=20:color=white:t=fill:enable='lt(mod(t,8),4)'")
+            self.assertTrue(still.check(cover, 60)[1])
+            self.assertFalse(still.check(moving, 60)[1])
+            self.assertFalse(still.check(words, 60)[1])                       # words changing on a fixed background
+            known = still.check(cover, 60)
+            with unittest.mock.patch.object(still, 'is_still', side_effect=AssertionError('checked twice')):
+                self.assertIs(still.check(cover, 60, known), known)
+            self.assertIsNone(still.check(Path(temp) / 'missing.mp4', 60))
 
     def test_slow_steps_get_an_expected_length_that_learns(self):
         # karaoke-server: separating/syncing report no progress, so the remote's ring is filled from these.
@@ -1100,17 +1070,93 @@ b'\xff\xd8\xff' + b'0' * 100, 'image/jpeg', 'Vince', 'phone-v')
             self.assertEqual(again.position, 42.5)
             self.assertIn('zzzzzzzzzzz', again.played)
 
-    async def test_order_waits_for_first_and_skips_error(self):
+    async def test_a_ready_song_fills_the_gap_and_errors_are_skipped(self):
+        # karaoke-server (user 2026-12-25): no silence while the next song is still being prepared
         state = State()
         a = await state.add('abcdefghijk', 'A', 'First')
         b = await state.add('12345678901', 'B', 'Second')
+        state.promote()
+        self.assertIsNone(state.current)                                      # nothing is ready yet
         b['status'] = 'ready'
         state.promote()
-        self.assertIsNone(state.current)
-        a['status'] = 'error'
-        state.promote()
         self.assertIs(state.current, b)
+        self.assertEqual(state.upcoming, [a])                                 # still next in line
+        state.current = None
+        c = await state.add('ccccccccccc', 'C', 'Third')
+        a['status'], c['status'] = 'error', 'ready'
+        state.promote()
+        self.assertIs(state.current, c)
         self.assertEqual(state.upcoming, [a])
+
+    async def fill(self, state, *songs):
+        """Queue songs named like "Ana 1", each from its singer's own phone."""
+        for title in songs:
+            name = title.split()[0]
+            await state.add(title.replace(' ', '').ljust(11, '_'), 'X', title, name, f'phone-{name}')
+
+    async def play_all(self, state):
+        order = []
+        while state.upcoming or state.current:
+            if state.current is None:
+                for item in state.upcoming:
+                    item['status'] = 'ready'
+                state.promote()
+            order.append(state.current['title']); state.current = None
+        return order
+
+    async def test_guests_take_turns(self):
+        state = State()
+        await self.fill(state, 'Ana 1', 'Ana 2', 'Ana 3', 'Ben 1', 'Cy 1', 'Ben 2')
+        expected = ['Ana 1', 'Ben 1', 'Cy 1', 'Ana 2', 'Ben 2', 'Ana 3']
+        self.assertEqual([i['title'] for i in state.upcoming], expected)      # the queue shows the order it will play
+        self.assertEqual(await self.play_all(state), expected)
+
+    async def test_a_latecomer_goes_ahead_of_second_songs(self):
+        state = State()
+        await self.fill(state, 'Ana 1', 'Ana 2', 'Ben 1', 'Ben 2')
+        state.upcoming[0]['status'] = 'ready'; state.promote()
+        self.assertEqual(state.current['title'], 'Ana 1')
+        await self.fill(state, 'Cy 1')
+        self.assertEqual([i['title'] for i in state.upcoming], ['Ben 1', 'Cy 1', 'Ana 2', 'Ben 2'])
+        # whoever just sang goes to the back, also with a song queued only now
+        await self.fill(state, 'Ana 3')
+        self.assertEqual([i['title'] for i in state.upcoming], ['Ben 1', 'Cy 1', 'Ana 2', 'Ben 2', 'Ana 3'])
+        state.fair()
+        self.assertEqual([i['title'] for i in state.upcoming], ['Ben 1', 'Cy 1', 'Ana 2', 'Ben 2', 'Ana 3'])
+
+    async def test_a_new_name_does_not_win_a_turn(self):
+        state = State()
+        state.claim_singer('Ana', 'phone-Ana'); state.claim_singer('Ben', 'phone-Ben')
+        await self.fill(state, 'Ana 1', 'Ana 2', 'Ben 1')
+        state.upcoming[0]['status'] = 'ready'; state.promote()
+        state.claim_singer('Zoe', 'phone-Ana')
+        await self.fill(state, 'Ben 2')
+        self.assertEqual([i['title'] for i in state.upcoming], ['Ben 1', 'Ana 2', 'Ben 2'])
+
+    async def test_a_song_not_ready_keeps_its_turn_when_overtaken(self):
+        state = State()
+        await self.fill(state, 'Ana 1', 'Ana 2')
+        for item in state.upcoming:
+            item['status'] = 'ready'
+        state.promote()
+        await self.fill(state, 'Ben 1')
+        self.assertEqual(next(i for i in state.upcoming if i['status'] == 'queued')['title'], 'Ben 1')  # prepared next
+        await state.control({'action': 'skip'})
+        self.assertEqual(state.current['title'], 'Ana 2')                     # no silence: Ana's ready song plays
+        await self.fill(state, 'Ana 3')
+        self.assertEqual([i['title'] for i in state.upcoming], ['Ben 1', 'Ana 3'])
+
+    async def test_turns_survive_a_restart(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'queue.json'
+            state = State(); state.restore(path, seed=lambda: {})
+            await self.fill(state, 'Ana 1', 'Ana 2', 'Ben 1', 'Ben 2')
+            state.upcoming[0]['status'] = 'ready'; state.promote(); state.save()
+            again = State(); again.restore(path, seed=lambda: {})
+            self.assertEqual([i['title'] for i in again.upcoming], ['Ana 1', 'Ben 1', 'Ana 2', 'Ben 2'])  # the cut-off song first
+            again.upcoming[1]['status'] = 'ready'; again.promote()
+            self.assertIsNone(again.current)                                  # it isn't overtaken either
+            self.assertNotIn('phone-Ana', json.dumps(again.snapshot()))       # device ids stay on the server
 
     @unittest.skip("karaoke-server: songs can\'t be removed from the queue")
 

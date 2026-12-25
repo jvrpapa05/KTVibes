@@ -8,7 +8,7 @@ import sys
 import time
 from pathlib import Path
 import soundfile as sf
-from . import align, guides, heard, onscreen, songbook, spotify, stems, youtube, lyrics, metrics, melody
+from . import align, guides, heard, onscreen, songbook, spotify, stems, still, youtube, lyrics, metrics
 
 log = logging.getLogger(__name__)
 TIMING_VERSION = 12  # bump when alignment or guide output changes, so cached timing is rebuilt (11: align.song_shift; 12: heard.check)
@@ -458,6 +458,8 @@ async def run(state, cache: Path):
             item["video_30"] = (folder / "video-30.mp4").is_file()  # karaoke-server: 30 fps fallback for 60 fps videos
             item["video_hi"] = meta.get("video_hi") if (folder / "video-hi.mp4").is_file() else None  # karaoke-server: 4K copy
             item["duration"] = sf.info(stems.path(folder, "no_vocals")).duration
+            # karaoke-server: a video that is one unmoving picture gets scenery (still.py); checked while the lyrics are timed
+            still_check = asyncio.ensure_future(asyncio.to_thread(still.check, folder / "video.mp4", item["duration"], meta.get("still"))) if item["video"] else None
             # Where the song stops, before any trailing silence: Classic scores it there. Remembered per stem
             # file, and left unset (the TV waits for the file's end) if a stem can't be read.
             stamps = [p.stat().st_mtime for name in stems.NAMES if (p := stems.path(folder, name))]
@@ -469,8 +471,6 @@ async def run(state, cache: Path):
             if stamps and known:
                 item["music_end"] = known[1]
             item["gain"] = float(meta.get("stem_gain") or 1)
-            # karaoke-server (experimental): the sung melody, for phone-mic scoring (melody.py); once per song
-            item["melody"] = await asyncio.to_thread(melody.ensure, folder, stems.path(folder, "vocals"))
             item["status"], item["step"], item["progress"] = "syncing", None, None
             expect_step(item, "syncing", item["duration"])
             syncing_from = time.monotonic()
@@ -523,7 +523,11 @@ async def run(state, cache: Path):
             # the kind search gave when it was queued (it saw the channel); otherwise read off the YouTube title
             item["kind"] = meta["kind"] = item.get("kind") or meta.get("kind") or youtube.kind(meta.get("source_title") or "")
             # scenery may replace a lyric video (its own words clash) or an audio upload (a still picture), user 2026-11-22
-            item["scenery_ok"] = item["kind"] in ("lyric", "audio")
+            # ... or any video that is a still picture, whatever its label (user 2026-12-25)
+            if still_check and (found := await still_check):
+                meta["still"] = found
+                item["still"] = found[1]
+            item["scenery_ok"] = item["kind"] in ("lyric", "audio") or bool(item.get("still"))
             # karaoke-server: a last-resort lyric video (onscreen.py): with no native lyrics, its words on screen are the
             # lyrics, so they must be confirmed first; a failed check is kept, and the song is not played
             if item.get("onscreen") and not item.get("lyrics"):
@@ -564,7 +568,7 @@ async def run(state, cache: Path):
                            lyrics_heard=(timed.get("heard") or {}).get("agree"),
                            video=item.get("video", False), video_fps=round(youtube.video_fps(video_file)) if video_file.is_file() else 0,
                            video_30=item.get("video_30", False), video_warning=item.get("video_warning", ""),
-                           onscreen_lyrics=item.get("onscreen_lyrics", False))
+                           onscreen_lyrics=item.get("onscreen_lyrics", False), still=item.get("still", False))
             item.pop("since", None); item.pop("expect", None)
             state.promote()
         except Removed:
