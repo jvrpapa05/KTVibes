@@ -4,13 +4,38 @@ LRCLIB gives line start times. Inside each line, torchaudio's multilingual MMS
 aligner finds where each romanized character or word is sung. Lines it cannot
 align confidently keep the vocal-energy estimate from lyrics.time_units.
 """
+import functools
+import logging
 import re
 import threading
 import unicodedata
 from .lyrics import CJK, HANGUL, echo, japanese, line_end, romaji, romanize, split_units
 
+log = logging.getLogger(__name__)
 _bundle = _model = None
 _lock = threading.Lock()
+_cpu = False  # the graphics card was full: this piece of work runs on the processor
+
+def anywhere(work):
+    """karaoke-server (2026-12-25, "Shallow" sung with lyrics 5.6 s early): when the graphics card's memory is full, do the
+    work on the processor. It takes longer, but a song never gets untimed lyrics for it. The next piece tries the card again."""
+    @functools.wraps(work)
+    def run(*args, **kwargs):
+        global _model, _cpu
+        import torch
+        try:
+            return work(*args, **kwargs)
+        except torch.OutOfMemoryError:
+            log.warning("The graphics card is full: %s runs on the processor", getattr(work, "__qualname__", "work"))
+        with _lock:
+            _model, _cpu = None, True
+        torch.cuda.empty_cache()
+        try:
+            return work(*args, **kwargs)
+        finally:
+            with _lock:
+                _model, _cpu = None, False
+    return run
 HAN = re.compile(r"[㐀-鿿豈-﫿]")
 MIN_SCORE = 0.2  # Mean token probability below this means the aligner is guessing.
 LEAD = 0.1  # The aligner marks words ~0.1s after they begin; karaoke should never lag.
@@ -39,7 +64,7 @@ def _load():
         import torch
         from torchaudio.pipelines import MMS_FA
         _bundle = MMS_FA
-        _model = MMS_FA.get_model().to("cuda" if torch.cuda.is_available() else "cpu").eval()
+        _model = MMS_FA.get_model().to("cuda" if torch.cuda.is_available() and not _cpu else "cpu").eval()
     return _bundle, _model
 
 def runs(lines: list[dict], words: dict[int, list[str]], longest: float = 30) -> list[list[int]]:
@@ -62,6 +87,7 @@ def runs(lines: list[dict], words: dict[int, list[str]], longest: float = 30) ->
         current.append(index)
     return groups + ([current] if current else [])
 
+@anywhere
 def align(lines: list[dict], samples, rate: int, pad: float = 0.4) -> set[int]:
     """Time units for every line the aligner is confident about. Returns aligned line indexes."""
     import torch
@@ -148,6 +174,7 @@ SHIFT_RATIO = 2.5
 SHIFT_MIN = 1.5  # smaller offsets are left to the word alignment
 SHIFT_GAIN = 0.08  # more of the lines must align: at least this share of them
 
+@anywhere
 def free_stamps(lines: list[dict], samples, rate: int) -> dict[int, float]:
     """karaoke-server: where each line starts when its stamp is NOT trusted: every word of the lyrics is aligned over
     the whole song in one pass, in order. For lyrics whose words are right and whose stamps are broken ("I Won't Last
@@ -180,6 +207,7 @@ def free_stamps(lines: list[dict], samples, rate: int) -> dict[int, float]:
         spans = iter(bundle.get_aligner()(emission, bundle.get_tokenizer()([w for index in words for w in words[index]])))
         return {index: [next(spans) for _ in words[index]][0][0].start / fps for index in words}
 
+@anywhere
 def _shift_candidates(lines: list[dict], samples, rate: int) -> list[float]:
     import numpy as np
     import torch

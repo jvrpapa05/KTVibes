@@ -20,7 +20,7 @@ import urllib.request
 import numpy as np
 
 log = logging.getLogger(__name__)
-VERSION = 1
+VERSION = 2
 CREDITS = re.compile(r"\s&\s|,|\bfeat\b|\bft\b|\bwith\b|\band\b|\s[x×]\s|\bduet\b", re.I)  # names of more than one singer
 SWITCH = 1.5  # how much evidence (log odds) it takes to change singers between two lines
 LINES = 4  # lines each voice needs in a duet, and the share of all lines
@@ -28,6 +28,8 @@ SHARE, SHARE_UNNAMED = 0.12, 0.25
 # Mean certainty of each voice's lines; higher when no second singer is credited. In the library every credited song from 0.65
 # up was a real duet but one ("Baby", see same_sex) and the next one down had 0.54; uncredited, solo songs reach 0.78.
 SURE, SURE_UNNAMED = 0.64, 0.85
+SURE_CREDITED = 0.58  # enough when the credits themselves say a man and a woman
+APART = 2.0  # log odds between the two voices of a song for centred()
 TRIES = 10  # for the singers' look-up
 LOUD, OTHER = -6.0, -10.0  # dB the backing voice is under the lead: this loud both sing; from here on if it is the other sex
 _weights = None
@@ -49,6 +51,10 @@ def _female(samples) -> float:
             layers, _ = getattr(model, "model", model).extract_features((clip / clip.std())[None], num_layers=6)
         found = np.concatenate([layers[i][0].mean(0).float().cpu().numpy() for i in (3, 5)])
     return 1 / (1 + math.exp(-max(-30, min(30, float(found @ _weights[0]) + _weights[1]))))
+
+def _females(clips: list) -> list[float]:
+    from . import align
+    return align.anywhere(lambda: [_female(clip) for clip in clips])()
 
 def smooth(scores: list[float], own: list[bool] = ()) -> list[str]:
     """"f" or "m" per line. Neighbouring lines usually have the same singer, so a doubtful line goes with them; a line in
@@ -72,13 +78,30 @@ def smooth(scores: list[float], own: list[bool] = ()) -> list[str]:
         voice = came[voice]
     return [out[i] for i in range(len(scores))]
 
-def is_duet(scores: list[float], voices: list[str], named: bool) -> bool:
+def centred(scores: list[float]) -> list[float]:
+    """The scores with the limit halfway between the song's own two voices, for a duet known to be a man and a woman: Lady
+    Gaga sings low in "Die With A Smile" (her verse 0.6-0.75, his 0.01-0.2)."""
+    odds = [math.log(min(max(s, .02), .98) / (1 - min(max(s, .02), .98))) for s in scores]
+    heard = np.array([o for s, o in zip(scores, odds) if s != 0.5])  # 0.5: nothing to hear
+    if len(heard) < 2 * LINES:
+        return scores
+    low, high = np.percentile(heard, 10), np.percentile(heard, 90)
+    for _ in range(20):
+        near = abs(heard - low) < abs(heard - high)
+        if near.all() or not near.any():
+            return scores
+        low, high = heard[near].mean(), heard[~near].mean()
+    if high - low < APART:
+        return scores
+    return [s if s == 0.5 else 1 / (1 + math.exp((low + high) / 2 - o)) for s, o in zip(scores, odds)]
+
+def is_duet(scores: list[float], voices: list[str], named: bool, sure: float | None = None) -> bool:
     """A man and a woman who each sing a real part of the song."""
     for voice in "fm":
         mine = [s if voice == "f" else 1 - s for s, v in zip(scores, voices) if v == voice]
         if len(mine) < LINES or len(mine) < len(scores) * (SHARE if named else SHARE_UNNAMED):
             return False
-        if sum(mine) / len(mine) < (SURE if named else SURE_UNNAMED):
+        if sum(mine) / len(mine) < (sure or (SURE if named else SURE_UNNAMED)):
             return False
     return True
 
@@ -118,21 +141,24 @@ def gender(name: str, known: Path) -> str | None:
         return answer
     return None
 
-def same_sex(names: list[str], known: Path) -> bool | None:
-    """True for two or more credited singers who are all men or all women: no male/female duet, however they sound (a young
-    Justin Bieber sounds like a woman). None when the service didn't answer."""
+def credited(names: list[str], known: Path) -> str | None:
+    """"mixed" when the credited singers are known to be men and women, "same" when all are men or all women (no duet for us,
+    however they sound: a young Justin Bieber sounds like a woman), "" when that can't be known, None without an answer."""
     if len(names) < 2:
-        return False
+        return ""
     found = [gender(name, known) for name in names]
-    if {"male", "female"} <= set(found) or "" in found:
-        return False
-    return None if None in found else len(set(found)) == 1
+    if {"male", "female"} <= set(found):
+        return "mixed"
+    if None in found:
+        return None
+    return "same" if len(set(found)) == 1 and found[0] in ("male", "female") else ""
 
 def _level(samples) -> float:
     return 20 * math.log10(float(np.sqrt(np.mean(np.square(samples)))) + 1e-6) if len(samples) else -120.0
 
-def listen(folder: Path, lines: list[dict], named: bool) -> list[str | None] | None:
-    """Per line "f", "m", "b" (both) or None (no words); None when the song isn't a duet of a man and a woman."""
+def listen(folder: Path, lines: list[dict], named: bool, mixed=lambda: False) -> list[str | None] | None:
+    """Per line "f", "m", "b" (both) or None (no words); None when the song isn't a duet of a man and a woman.
+    mixed(): do the credits say it is one? Asked only when the voices alone don't."""
     import soundfile as sf
     import torch
     import torchaudio.functional as F
@@ -148,17 +174,24 @@ def listen(folder: Path, lines: list[dict], named: bool) -> list[str | None] | N
         return samples[int(start * 16000):int(min(max(end, start + 0.6), start + 8) * 16000)]
     data, rate = load("vocals")
     lead = F.resample(data.mean(0), rate, 16000).numpy()
-    scores = [_female(cut(lead, i)) for i in sung]
-    voices = smooth(scores, [lines[i]["text"].strip().startswith("(") for i in sung])
+    scores = _females([cut(lead, i) for i in sung])
+    alone = [lines[i]["text"].strip().startswith("(") for i in sung]
+    voices = smooth(scores, alone)
     if not is_duet(scores, voices, named):
-        return None
+        if not mixed():
+            return None
+        scores = centred(scores)
+        voices = smooth(scores, alone)
+        if not is_duet(scores, voices, True, SURE_CREDITED):
+            return None
     data, rate = load("no_vocals")
     backing = F.resample(separate.all_vocals(F.resample(data, rate, separate.SAMPLE_RATE)).mean(0), separate.SAMPLE_RATE, 16000).numpy()
     parts: list[str | None] = [None] * len(lines)
-    for i, voice in zip(sung, voices):
-        behind = cut(backing, i)
-        under = _level(behind) - _level(cut(lead, i))
-        parts[i] = "b" if under >= OTHER and together(voice, _female(behind), under) else voice
+    under = [_level(cut(backing, i)) - _level(cut(lead, i)) for i in sung]
+    close = [n for n, level in enumerate(under) if level >= OTHER]
+    behind = dict(zip(close, _females([cut(backing, sung[n]) for n in close])))
+    for n, (i, voice) in enumerate(zip(sung, voices)):
+        parts[i] = "b" if n in behind and together(voice, behind[n], under[n]) else voice
     return parts
 
 def parts(folder: Path, lines: list[dict], artist: str, title: str = "", source: str = "") -> list[str | None] | None:
@@ -173,11 +206,15 @@ def parts(folder: Path, lines: list[dict], artist: str, title: str = "", source:
                 return saved["parts"]
         except (OSError, ValueError, KeyError):
             pass
-        found = listen(folder, lines, bool(CREDITS.search(f"{artist} {title} {source}")))
-        same = same_sex(singers(artist, title, source), folder.parent / "singers.json") if found else False
-        if same:
+        answers = []
+        def ask():
+            if not answers:
+                answers.append(credited(singers(artist, title, source), folder.parent / "singers.json"))
+            return answers[0]
+        found = listen(folder, lines, bool(CREDITS.search(f"{artist} {title} {source}")), lambda: ask() == "mixed")
+        if found and ask() == "same":
             found = None
-        elif same is None:
+        if answers == [None]:
             return found  # not kept: the singers are looked up again next time
         temporary = kept.with_suffix(".tmp")
         temporary.write_text(json.dumps({"key": key, "parts": found}, ensure_ascii=False), encoding="utf-8")

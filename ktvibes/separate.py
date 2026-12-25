@@ -106,6 +106,8 @@ def _model():
     if _roformer is None and not _roformer_failed and ROFORMER:
         try:
             _roformer = _load_roformer()
+        except torch.OutOfMemoryError:
+            raise  # a full graphics card passes: separate() tries again, and never settles for the lesser model over it
         except Exception:
             # Only once per process: a broken download shouldn't be retried for every song.
             _roformer_failed = True
@@ -147,7 +149,21 @@ def _roformer_vocals(model, mix: torch.Tensor, chunk: int, overlap: int) -> torc
             counter[..., start:start + n] += window[:n]
     return (result / counter.clamp(min=1e-10)).cpu() / scale
 
+CARD_WAIT, CARD_TRIES = 10, 30  # seconds between tries, and tries, while something else fills the graphics card
+
 def separate(source: Path, destination: Path) -> tuple[float, float]:
+    """_separate(), waiting for room on the graphics card when it is full."""
+    for left in reversed(range(CARD_TRIES)):
+        try:
+            return _separate(source, destination)
+        except torch.OutOfMemoryError:
+            if not left:
+                raise
+            log.warning("The graphics card is full: separating again in %d s", CARD_WAIT)
+        torch.cuda.empty_cache()
+        time.sleep(CARD_WAIT)
+
+def _separate(source: Path, destination: Path) -> tuple[float, float]:
     """Write vocals.opus and no_vocals.opus; returns (seconds taken, playback gain)."""
     global MODEL
     started = time.monotonic()

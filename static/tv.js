@@ -327,8 +327,10 @@ function dial(digits){
 function reserved(){$('cb-dial').hidden=true;showAttractDial('');}
 function placeLyrics(list){
  lyrics=list;firstLine=lyrics.findIndex(line=>line.text);$('lyrics').replaceChildren();
+ // Words still carry pronunciation guides (Korean for English songs); without a guide on they are plain words: lighter, and smooth.
+ const guided=(state?.guide??'off')!=='off';
  slots=[];let slot=0;lyrics.forEach((line,i)=>{if(breakAfter(i-1))slot=0;slots[i]=slot;slot^=1;});
- lyrics.forEach((line,i)=>{const p=el('p',line.units?undefined:line.text||'♪','lyric');p.dir='auto';p.dataset.slot=slots[i];if(line.part)p.dataset.part=line.part;for(const [text,,,latin,hangul,jyutping] of line.units||[]){const span=el('span',undefined,latin||hangul||jyutping?'unit ruby':'unit');if(latin||hangul||jyutping){const word=text.trimEnd(),ruby=el('ruby',word),rt=el('rt');rt.append(el('span',latin||'','latin'),el('span',jyutping||'','jyutping'),el('span',hangul||'','hangul'));ruby.append(rt);span.append(ruby);p.append(span,text.slice(word.length));}else{span.textContent=text;const fill=el('i',undefined,'fill');fill.dataset.text=text;span.append(fill);p.append(span);}}$('lyrics').append(p);});$('no-lyrics').hidden=!!lyrics.length||!!state?.current?.onscreen_lyrics;$('lyrics').hidden=!lyrics.length;
+ lyrics.forEach((line,i)=>{const p=el('p',line.units?undefined:line.text||'♪','lyric');p.dir='auto';p.dataset.slot=slots[i];if(line.part)p.dataset.part=line.part;for(const [text,,,latin,hangul,jyutping] of line.units||[]){const span=el('span',undefined,guided&&(latin||hangul||jyutping)?'unit ruby':'unit');if(guided&&(latin||hangul||jyutping)){const word=text.trimEnd(),ruby=el('ruby',word),rt=el('rt');rt.append(el('span',latin||'','latin'),el('span',jyutping||'','jyutping'),el('span',hangul||'','hangul'));ruby.append(rt);span.append(ruby);p.append(span,text.slice(word.length));}else{span.textContent=text;const fill=el('i',undefined,'fill');fill.dataset.text=text;span.append(fill);p.append(span);}}$('lyrics').append(p);});$('no-lyrics').hidden=!!lyrics.length||!!state?.current?.onscreen_lyrics;$('lyrics').hidden=!lyrics.length;
 }
 // Stems are stored scaled down to fit FLAC; the gain restores their original level.
 // Speed changes tempo only (the browser keeps pitch).

@@ -74,13 +74,13 @@ def _transcribe(vocals: Path, languages: list) -> list[dict]:
     """One transcript per language asked for (None: Whisper's own guess): [{"language", "asked", "words"}]."""
     import torch
     import whisper
-    with _lock:
-        model = whisper.load_model(MODEL, device="cuda" if torch.cuda.is_available() else "cpu")
+    def listen(device):
+        model = whisper.load_model(MODEL, device=device)
         try:
             out = []
             for language in languages:
                 result = model.transcribe(str(vocals), word_timestamps=True, condition_on_previous_text=False,
-                                          fp16=torch.cuda.is_available(), language=language)
+                                          fp16=device == "cuda", language=language)
                 out.append({"language": result.get("language"), "asked": language,
                             "words": [{"w": w["word"], "s": round(w["start"], 2), "e": round(w["end"], 2)}
                                       for segment in result["segments"] for w in segment.get("words", [])]})
@@ -89,6 +89,14 @@ def _transcribe(vocals: Path, languages: list) -> list[dict]:
             del model
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
+    with _lock:
+        if torch.cuda.is_available():
+            try:
+                return listen("cuda")
+            except torch.OutOfMemoryError:  # slower on the processor, but the song still gets its check
+                log.warning("The graphics card is full: the lyrics check runs on the processor")
+            torch.cuda.empty_cache()
+        return listen("cpu")
 
 def check(vocals: Path, lines: list[dict]) -> dict | None:
     """{"agree", "heard", "language"} for these timed lines against what is sung in `vocals`, or None when there is

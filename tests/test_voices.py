@@ -54,9 +54,19 @@ class Duet(unittest.TestCase):
     def test_two_men_are_no_duet_but_an_unknown_singer_may_be(self):
         known = {"Justin Bieber": "male", "Ludacris": "male", "Lady Gaga": "female", "Kamikazee": "", "Kyla": "female"}
         with mock.patch.object(voices, "gender", lambda name, _: known.get(name)):
-            for names, answer in ((["Justin Bieber", "Ludacris"], True), (["Lady Gaga", "Ludacris"], False), (["Justin Bieber"], False),
-                                  (["Kamikazee", "Kyla"], False), (["Justin Bieber", "No answer"], None)):
-                self.assertIs(voices.same_sex(names, Path("x")), answer, names)
+            for names, answer in ((["Justin Bieber", "Ludacris"], "same"), (["Lady Gaga", "Ludacris"], "mixed"), (["Justin Bieber"], ""),
+                                  (["Kamikazee", "Kyla"], ""), (["Justin Bieber", "No answer"], None)):
+                self.assertEqual(voices.credited(names, Path("x")), answer, names)
+
+    def test_a_low_woman_beside_a_man(self):
+        """Die With A Smile: the fixed limit hears one man, the song's own limit hears both."""
+        scores = [.02, .05, .04, .04, .01, .03, .04, .05, .03, .6, .65, .58, .61, .6, .6, .02, .02, .03]
+        self.assertFalse(voices.is_duet(scores, voices.smooth(scores), True))
+        moved = voices.centred(scores)
+        self.assertEqual("".join(voices.smooth(moved)), "m" * 9 + "f" * 6 + "m" * 3)
+        self.assertTrue(voices.is_duet(moved, voices.smooth(moved), True))
+        one = [.02, .05, .03, .04, .06, .03, .02, .05, .04, .03]  # two men who sound alike: nothing to split
+        self.assertEqual(voices.centred(one), one)
 
     def test_a_singer_is_asked_for_once(self):
         answer = mock.MagicMock()
@@ -105,10 +115,10 @@ class Parts(unittest.TestCase):
         self.assertIsNone(json.loads((self.folder / "voices.json").read_text())["parts"])
 
     def test_two_men_stay_blue_and_no_answer_is_asked_again(self):
-        with mock.patch.object(voices, "listen", return_value=["f"] * 16) as listen, mock.patch.object(voices, "same_sex", return_value=None) as same:
+        with mock.patch.object(voices, "listen", return_value=["f"] * 16) as listen, mock.patch.object(voices, "credited", return_value=None) as same:
             self.assertEqual(voices.parts(self.folder, self.lines, "A & B"), ["f"] * 16)
             self.assertFalse((self.folder / "voices.json").exists())
-            same.return_value = True
+            same.return_value = "same"
             self.assertIsNone(voices.parts(self.folder, self.lines, "A & B"))
             self.assertIsNone(voices.parts(self.folder, self.lines, "A & B"))
             self.assertEqual(listen.call_count, 2)
