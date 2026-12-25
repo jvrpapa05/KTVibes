@@ -28,7 +28,7 @@ function askPieces(){
 // s: how far ahead a video jumps off the LAN (grows to 12 s if that wasn't enough)
 const VIDEO_LEAD=4;
 let videoHold=null,videoLead=VIDEO_LEAD,lastVideoJump=0,lastVoiceSeek=0,videoRetries=0;
-let breather=0,guide,state,lyrics=[],firstLine=-1,stemGain=1,currentKey=null,context,musicGain,voiceGain,shifter,enabled=false,activeLine=-1,starting=false,generation=0,lastReport=0,seekTo=null,serverSkew=0,buffering=false,videoStarting=false,lyricsPositioned=false,lastSeek=0,shownPair='',fitKey='';
+let breather=0,guide,state,lyrics=[],firstLine=-1,stemGain=1,currentKey=null,context,musicGain,voiceGain,enabled=false,activeLine=-1,starting=false,generation=0,lastReport=0,seekTo=null,serverSkew=0,buffering=false,videoStarting=false,lyricsPositioned=false,lastSeek=0,shownPair='',fitKey='';
 const error=text=>$('tv-error').textContent=text;
 // This screen remembers its own display settings and restores them each time it (re)connects.
 // karaoke-server: the TV no longer restores vocals (they belong to singer profiles, and a TV reload must not overwrite one) or guides (off).
@@ -331,9 +331,9 @@ function placeLyrics(list){
  lyrics.forEach((line,i)=>{const p=el('p',line.units?undefined:line.text||'♪','lyric');p.dir='auto';p.dataset.slot=slots[i];for(const [text,,,latin,hangul,jyutping] of line.units||[]){const span=el('span',undefined,latin||hangul||jyutping?'unit ruby':'unit');if(latin||hangul||jyutping){const word=text.trimEnd(),ruby=el('ruby',word),rt=el('rt');rt.append(el('span',latin||'','latin'),el('span',jyutping||'','jyutping'),el('span',hangul||'','hangul'));ruby.append(rt);span.append(ruby);p.append(span,text.slice(word.length));}else{span.textContent=text;p.append(span);}}$('lyrics').append(p);});$('no-lyrics').hidden=!!lyrics.length||!!state?.current?.onscreen_lyrics;$('lyrics').hidden=!lyrics.length;
 }
 // Stems are stored scaled down to fit FLAC; the gain restores their original level.
-// Speed changes tempo only (the browser keeps pitch); the key shift is applied by the worklet.
+// Speed changes tempo only (the browser keeps pitch).
 function applyTempo(){const speed=state?.speed??1;for(const media of [music,voice]){  // karaoke-server: the video's rate is set by the sync loop
- video.defaultPlaybackRate=speed;media.defaultPlaybackRate=speed;if(media.playbackRate!==speed)media.playbackRate=speed;}if(shifter)shifter.parameters.get('ratio').value=2**((state?.key??0)/12);}
+ video.defaultPlaybackRate=speed;media.defaultPlaybackRate=speed;if(media.playbackRate!==speed)media.playbackRate=speed;}}
 function applyGain(){applyTempo();if(!musicGain)return;musicGain.gain.value=(state?.music??1)*stemGain;voiceGain.gain.value=(state?.vocal??0.1)*stemGain;}
 // The theme can be picked before sound is on; it switches the whole room (TV and phones).
 for(const b of document.querySelectorAll('[data-theme-pick]'))b.onclick=()=>send({action:'theme',value:b.dataset.themePick});
@@ -341,9 +341,8 @@ async function enableSound(){
  try{
   if(!context){
    context=new AudioContext();musicGain=context.createGain();voiceGain=context.createGain();
-   // Both stems run through one pitch shifter for key changes; without worklets, play at the original key.
+   // karaoke-server (user, 2026-12-25): "no one wants to use the option to change the Keys": no pitch shifter any more
    let out=context.destination;
-   try{await context.audioWorklet.addModule('/static/pitch.js');shifter=new AudioWorkletNode(context,'pitch-shifter',{outputChannelCount:[2]});shifter.connect(out);out=shifter;}catch(e){console.warn('Key change unavailable',e);}
    context.createMediaElementSource(music).connect(musicGain).connect(out);context.createMediaElementSource(voice).connect(voiceGain).connect(out);applyGain();
    listenTo(context,musicGain,voiceGain);  // karaoke-server: emoji sounds stay under the song
   }

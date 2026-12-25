@@ -427,7 +427,7 @@ class State:
         for name in PROFILE:  # a singer without saved settings gets the defaults, not the last singer's
             setattr(self, name, profile.get(name, DEFAULTS[name]))
         self.video_mode = "show"  # karaoke-server: Blur/Hide removed (2026-11-22); older profiles may still hold them
-        self.speed = 1.0  # karaoke-server: speed removed (2026-11-22); older profiles may still hold one
+        self.speed, self.key = 1.0, 0  # karaoke-server: speed (2026-11-22) and key (2026-12-25) removed; older profiles may still hold them
 
     def remember_profile(self):
         """karaoke-server: a change made during someone's song becomes that singer's profile."""
@@ -547,7 +547,7 @@ class State:
         if action == "speed":
             return 1.0  # karaoke-server: speed removed (2026-11-22)
         if action == "key":
-            return int(max(-6, min(6, round(number(value)))))
+            return 0  # karaoke-server: key removed (2026-12-25)
         if action in ("vocal", "music"):
             return max(0, min(1, number(value)))
         if action == "lyric_scale":
@@ -748,8 +748,7 @@ class State:
         elif action == "speed":
             self.speed = 1.0  # karaoke-server (user, 2026-11-22): "no one wants to speed up their song"; always 100%
         elif action == "key":
-            self.key = int(max(-6, min(6, round(number(message["value"])))))
-            self.remember_profile()
+            self.key = 0  # karaoke-server (user, 2026-12-25): "no one wants to use the option to change the Keys"
         elif action == "guide":
             return  # karaoke-server: guides are always off; ignore (TVs may still restore an old saved guide)
             modes = self.guides()

@@ -16,7 +16,7 @@ function toast(text,action,kind){
 }
 const sendRaw=connect('remote',render,message=>toast(message,undefined,'err'),undefined,event=>onFun(event));
 // karaoke-server: settings carry who's changing them; the server saves them to that singer's profile (live only on their own song).
-const PROFILE_ACTIONS=new Set(['vocal','music','key','speed','lyric_scale','video_mode','lyric_mode']);
+const PROFILE_ACTIONS=new Set(['vocal','music','speed','lyric_scale','video_mode','lyric_mode']);
 // karaoke-server: pause, play and skip carry who did it too, so the TV can say so ("Paused by Ana")
 const NAMED_ACTIONS=new Set(['play','pause','skip']);
 const send=message=>sendRaw((PROFILE_ACTIONS.has(message.action)||NAMED_ACTIONS.has(message.action))&&singer()?{...message,singer:singer(),device:deviceId()}:message);
@@ -138,17 +138,13 @@ function reactWith(button){  // karaoke-server: a function, so your own emoji bu
 }
 for(const button of document.querySelectorAll('.react[data-emoji]'))button.onclick=()=>reactWith(button);
 // Controls sheet: mix, key, speed, TV display and lyric fixes.
-let shownKey=null;
 function showControls(before){
  if(state.version)$('app-version').textContent=`v${state.version}`;
  const v=view();$('sheet-scope').textContent=editingOwn()?`Your settings · used when ${singer()}'s songs play`:'Changes show on the device';
- for(const id of ['skip','scrub','key-down','key-up'])$(id).disabled=!state.current;
+ for(const id of ['skip','scrub'])$(id).disabled=!state.current;
  $('scrub').max=state.current?.duration||1;
  // karaoke-server: guide vocals and music are tapped up and down in 10% steps, like lyric size (user, 2026-12-01: no presets)
  for(const id of ['vocal','music']){$(`${id}-value`).textContent=`${Math.round(v[id]*100)}%`;$(`${id}-down`).disabled=v[id]<=1e-9;$(`${id}-up`).disabled=v[id]>=1-1e-9;}
- if(editingOwn())$('key-down').disabled=$('key-up').disabled=false;  // your key can be set before your song
- $('key-down').disabled||=v.key<=-6;$('key-up').disabled||=v.key>=6;
- if(v.key!==shownKey){rollKey(v.key,shownKey===null?0:v.key-shownKey);shownKey=v.key;}
  // karaoke-server: lyric size is tapped up and down in 10% steps (user, 2026-11-22: easier than a slider)
  $('lyric-scale-value').textContent=`${Math.round(v.lyric_scale*100)}%`;$('size-down').disabled=v.lyric_scale<=0.6+1e-9;$('size-up').disabled=v.lyric_scale>=2.5-1e-9;
  for(const seg of SEGMENTED){
@@ -157,21 +153,6 @@ function showControls(before){
  }
  syncRanges();
 }
-function rollKey(key,direction){
- const roll=$('roll'),old=roll.lastElementChild,next=el('span',key>0?`+${key}`:String(key));
- // Quick taps: drop anything still rolling out, roll the newest number away.
- while(roll.firstElementChild!==old)roll.firstElementChild.remove();
- roll.append(next);
- if(direction&&!REDUCED.matches){
-  const d=Math.sign(direction);
-  old.animate([{transform:'none',opacity:1},{transform:`translateY(${-60*d}px) scale(.6)`,opacity:0}],{duration:350,easing:'cubic-bezier(.4,0,.2,1)',fill:'forwards'}).onfinish=()=>old.remove();
-  next.animate([{transform:`translateY(${60*d}px) scale(.6)`,opacity:0},{transform:'none',opacity:1}],{duration:500,easing:'cubic-bezier(.34,1.56,.64,1)'});
- }else old.remove();
- $('key-note').classList.toggle('orig',key===0);$('key-note').textContent=key===0?'Original key':`${Math.abs(key)} semitone${Math.abs(key)>1?'s':''} ${key>0?'higher':'lower'}`;
-}
-$('key-down').onclick=()=>{haptic(8);send({action:'key',value:view().key-1});};
-$('key-up').onclick=()=>{haptic(8);send({action:'key',value:view().key+1});};
-$('key-reset').onclick=()=>send({action:'key',value:0});
 // (data-level, not data-mix: classic-remote.js still binds [data-mix] to the room's values)
 for(const b of document.querySelectorAll('[data-level]'))b.onclick=()=>{
  const now=view()?.[b.dataset.level]??0;haptic(6);

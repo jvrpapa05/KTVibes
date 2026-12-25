@@ -288,7 +288,11 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         await state.control({'action': 'speed', 'value': 3})
         self.assertEqual(state.speed, 1.0)  # karaoke-server: speed removed (2026-11-22); always 100%
         await state.control({'action': 'key', 'value': -9})
-        self.assertEqual(state.key, -6)
+        self.assertEqual(state.key, 0)  # karaoke-server: key removed (2026-12-25); always the original
+        state.profiles['ana'] = {'key': 3}  # saved before that
+        a = await state.add('kkkkkkkkkkk', 'A', 'T', 'Ana'); state.current, state.upcoming = a, []
+        state.apply_profile()
+        self.assertEqual(state.key, 0)
 
     async def test_display_settings_take_known_values_or_cycle(self):
         state = State()
