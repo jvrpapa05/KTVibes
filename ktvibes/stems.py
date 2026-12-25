@@ -4,6 +4,8 @@ Older versions stored float WAV, then 24-bit FLAC (about 70 MB a song); both con
 next play. Demucs stems can peak above full scale, so both stems are scaled down together and
 meta.json keeps the gain that restores the level.
 """
+import re
+import subprocess
 from pathlib import Path
 import numpy as np
 import soundfile as sf
@@ -82,3 +84,32 @@ def song_end(folder: Path) -> float | None:
         return max(music_end(stem) for name in NAMES if (stem := path(folder, name)))
     except Exception:
         return None
+
+# karaoke-server (user, 2026-12-25: changing the volume for every song is "very tedious"): every song plays equally loud.
+# Only the TV's volume changes; the files stay as they are.
+LOUDNESS = -16.0  # LUFS, with guide vocals at their default 50%; low enough that most quiet songs reach it undistorted
+PEAK = -1.0  # dBTP a raised song may reach with the guide vocals at 100%
+MOST = 12.0  # dB a song is raised at most
+
+def loudness(folder: Path) -> list[float] | None:
+    """[LUFS with 50% guide vocals, true peak in dB with 100%] of the stems as stored. None if it can't be measured."""
+    mix = "[0]asplit[m1][m2];[1]asplit[v1][v2];[v1]volume=0.5[h];[m1][h]amix=2:normalize=0,ebur128[a];[m2][v2]amix=2:normalize=0,ebur128=peak=true[b]"
+    try:
+        out = subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-i", str(path(folder, "no_vocals")), "-i", str(path(folder, "vocals")),
+                              "-filter_complex", mix, "-map", "[a]", "-f", "null", "-", "-map", "[b]", "-f", "null", "-"],
+                             capture_output=True, text=True, check=True, timeout=120).stderr
+        parts = out.split("Summary:")[1:]  # one per measurement; only the second one has a peak
+        half = next(p for p in parts if "Peak:" not in p)
+        full = next(p for p in parts if "Peak:" in p)
+        found = [float(re.search(r"I:\s+(-?[\d.]+) LUFS", half)[1]), float(re.search(r"Peak:\s+(-?[\d.]+) dBFS", full)[1])]
+        return found if found[0] > -60 else None  # (almost) silent: nothing to level
+    except Exception:
+        return None
+
+def level(measured: list[float]) -> float:
+    """The playback gain that brings a song to LOUDNESS, without pushing its peaks past PEAK."""
+    lufs, peak = measured
+    up = LOUDNESS - lufs
+    if up > 0:
+        up = max(0.0, min(up, PEAK - peak, MOST))
+    return 10 ** (up / 20)

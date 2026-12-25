@@ -1864,6 +1864,24 @@ class MusicEndTest(unittest.TestCase):
             end = stems.song_end(Path(folder))
         self.assertAlmostEqual(end, 7, delta=0.3)
 
+    def test_every_song_plays_equally_loud(self):
+        # user 2026-12-25: changing the volume for every song is "very tedious"
+        import numpy as np, soundfile as sf
+        from ktvibes import stems
+        rng = np.random.default_rng(1); noise = rng.standard_normal((48000 * 5, 2)).astype('float32')
+        with tempfile.TemporaryDirectory() as folder:
+            for name, size in (('quiet', .01), ('loud', .2)):
+                d = Path(folder) / name; d.mkdir()
+                sf.write(d / 'no_vocals.wav', noise * size, 48000, subtype='FLOAT'); sf.write(d / 'vocals.wav', noise * 0, 48000, subtype='FLOAT')
+            quiet, loud = (stems.loudness(Path(folder) / n) for n in ('quiet', 'loud'))
+            self.assertAlmostEqual(loud[0] - quiet[0], 26, delta=.3)
+            self.assertAlmostEqual(loud[0] + 20 * np.log10(stems.level(loud)), stems.LOUDNESS, delta=.1)
+            self.assertIsNone(stems.loudness(Path(folder) / 'missing'))
+        self.assertAlmostEqual(stems.level([-20, -9]), 10 ** (4 / 20))
+        self.assertAlmostEqual(stems.level([-20, -3]), 10 ** (2 / 20))   # only as far as its peaks allow
+        self.assertEqual(stems.level([-20, 1]), 1)                       # never lowered because of a peak
+        self.assertAlmostEqual(stems.level([-40, -30]), 10 ** (stems.MOST / 20))
+
     def test_song_end_is_none_when_a_stem_cannot_be_read(self):
         from ktvibes import stems
         with tempfile.TemporaryDirectory() as folder:

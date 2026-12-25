@@ -475,7 +475,12 @@ async def run(state, cache: Path):
                 known = meta["song_end"] = [stamps, end] if end else None
             if stamps and known:
                 item["music_end"] = known[1]
-            item["gain"] = float(meta.get("stem_gain") or 1)
+            # karaoke-server: every song equally loud (user, 2026-12-25); measured once per stem file, kept in meta.json
+            loud = meta.get("loudness")
+            if stamps and not (isinstance(loud, list) and len(loud) == 2 and loud[0] == stamps):
+                measured = await asyncio.to_thread(stems.loudness, folder)
+                loud = meta["loudness"] = [stamps, measured] if measured else None
+            item["gain"] = stems.level(loud[1]) if stamps and loud else float(meta.get("stem_gain") or 1)
             item["status"], item["step"], item["progress"] = "syncing", None, None
             expect_step(item, "syncing", item["duration"])
             syncing_from = time.monotonic()
