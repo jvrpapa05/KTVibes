@@ -24,6 +24,9 @@ MODEL = "large-v3-turbo"
 ENABLED = os.environ.get("KTVIBES_LYRICS_CHECK", "on").lower() != "off"
 PAD = 2.0  # seconds around a line in which its words must be heard
 MIN_AGREE = 0.5  # lyrics with fewer agreeing lines are not this recording's lyrics
+JUDGED, MISTIMED = 8, 0.65  # lines heard before there is a verdict on the timing; the share of them that must be on time
+DOUBTFUL = 0.85  # under this share on time, another way of timing is tried
+PLAINLY = 0.8  # with this share on time the lyrics are the right ones, whatever the word check says
 MIN_HEARD = 8  # lines with singing heard near them needed for a verdict
 RETRY = ("en", "tl")  # the languages sung here; a low score is checked again as each of them
 _lock = threading.Lock()
@@ -66,8 +69,12 @@ def written(lines: list[dict]) -> str | None:
     first, second = sorted(share, key=share.get, reverse=True)[:2]
     return first if share[first] >= 0.15 and share[first] >= 1.5 * share[second] else None
 
-def failed(check: dict | None) -> bool:
-    """True when the check says these are not the song's lyrics (no check, or too little heard: no verdict)."""
+def failed(check: dict | None, on: list | tuple | None = None) -> bool:
+    """True when the check says these are not the song's lyrics (no check, or too little heard: no verdict). Mumbled or
+    layered singing is misheard ("Glimpse of Us", "Sugar"), so lines that are heard on time (on_time) outrank it: with
+    another song's lyrics at most 6 of 18 were, over the whole library (2026-12-25)."""
+    if on and on[1] >= JUDGED and on[0] >= PLAINLY * on[1]:
+        return False
     return bool(check) and check.get("agree") is not None and check.get("heard", 0) >= MIN_HEARD and check["agree"] < MIN_AGREE
 
 def _transcribe(vocals: Path, languages: list) -> list[dict]:
@@ -241,6 +248,20 @@ def on_time(lines: list[dict], words: list[dict]) -> tuple[int, int]:
     """(lines heard within OFF seconds of where they are shown, lines heard at all)."""
     found = offsets(lines, words)
     return sum(abs(by) <= OFF for by, _ in found.values()), len(found)
+
+
+def mistimed(on: list | tuple | None) -> bool:
+    """True when the final check (on_time) finds too many lines early or late."""
+    return bool(on) and on[1] >= JUDGED and on[0] < MISTIMED * on[1]
+
+def share(on: list | tuple | None) -> float | None:
+    """The share of the heard lines that are on time; None when too few were heard to say."""
+    return on[0] / on[1] if on and on[1] >= JUDGED else None
+
+def doubtful(on: list | tuple | None) -> bool:
+    """True when another way of timing the song is worth a try, though it may still be sung as it is."""
+    part = share(on)
+    return part is not None and part < DOUBTFUL
 
 def transcript(vocals: Path, lines: list[dict]) -> list[dict] | None:
     """The kept transcript these lines agree with best (see check), or None."""

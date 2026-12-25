@@ -135,13 +135,15 @@ def timed_lyrics(folder: Path, raw: str, samples_path: Path, lines: list[dict], 
         log.info("Lyrics for %s are not what is sung: %s", folder.name, said)
     elif said and aligned:
         lines, said = section_timing(folder, samples_path, samples, rate, energy, lines, said)
+    words = heard.transcript(samples_path, lines) if said else None
+    on = heard.on_time(lines, words) if words else None  # the last word on every song: lines on time, lines heard
     lines = lyrics.add_jyutping(guides.add_hangul(lyrics.add_korean_romanization(lyrics.add_pinyin(lyrics.add_romaji(lines)))))
     temporary = folder / "timed.tmp"
     # karaoke-server: how far the first line is from the singer's first phrase; search only offers library songs
     # whose lyrics line up (see main.lines_up)
     entry = lyrics.entry_error(samples, rate, lines)
     gaps = lyrics.uncovered(samples, rate, lines, len(samples) / rate)  # karaoke-server: sung parts with no lyrics
-    temporary.write_text(json.dumps({"key": key, "aligned": aligned, "entry_error": entry, "heard": said, "free": free, "uncovered": gaps, "lines": lines}, ensure_ascii=False), encoding="utf-8")
+    temporary.write_text(json.dumps({"key": key, "aligned": aligned, "entry_error": entry, "heard": said, "on_time": on, "free": free, "uncovered": gaps, "lines": lines}, ensure_ascii=False), encoding="utf-8")
     temporary.replace(folder / "timed.json")
     return lines
 
@@ -150,6 +152,30 @@ def timed_lyrics(folder: Path, raw: str, samples_path: Path, lines: list[dict], 
 # the first line lands more than ENTRY_LIMIT from the singer's first phrase, the song's other timings are tried and
 # the one that starts with the singer is kept.
 ENTRY_LIMIT = 3.0
+
+class WrongLyrics(RuntimeError):
+    pass
+
+WRONG_LYRICS = "The lyrics we found don't match this video. Please pick another version of the song."
+
+def wrong_lyrics(folder: Path, meta: dict) -> bool:
+    """karaoke-server (user, 2026-12-25: "Shallow does not match the lyrics real bad ... all songs that is queued in the
+    future"): after everything was tried, the words are still not the ones sung, or most lines are still early or late.
+    Such a song is not put on stage. The room's votes outrank the check."""
+    try:
+        timed = json.loads((folder / "timed.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if vote_verdict(folder, meta) == "confirmed":
+        return False
+    return heard.failed(timed.get("heard"), timed.get("on_time")) or heard.mistimed(timed.get("on_time"))
+
+def old_votes(meta: dict, raw: str) -> None:
+    """The same words were timed anew: the room's votes so far were about the old timing. Kept, but no longer counted."""
+    mine = hashlib.sha256(raw.encode()).hexdigest()[:16]
+    for vote in meta.get("lyrics_votes", []):
+        if vote.get("lyrics") == mine:
+            vote["lyrics"] = mine + ":old"
 
 def vote_verdict(folder: Path, meta: dict) -> str | None:
     """karaoke-server: what the room said about these lyrics (queue.State.cast_vote): "confirmed" (2+ in sync, more than
@@ -170,12 +196,14 @@ async def better_timing(folder: Path, raw: str, identity: list, duration: float,
         entry = timed.get("entry_error")
     except (OSError, ValueError):
         return None
-    unheard = heard.failed(timed.get("heard"))
+    unheard = heard.failed(timed.get("heard"), timed.get("on_time"))
     tried_key = hashlib.sha256(raw.encode()).hexdigest()[:16]
+    mistimed = heard.doubtful(timed.get("on_time"))
+    was_share = heard.share(timed.get("on_time"))
     # a version someone picked on the remote stays; each timing is looked at once
     verdict = vote_verdict(folder, meta)  # the room's votes outrank the start detector
-    tried_key += ":" + (verdict or "") + (":unheard" if unheard else "")
-    off = verdict == "flagged" or (entry is not None and abs(entry) > ENTRY_LIMIT) or unheard
+    tried_key += ":" + (verdict or "") + (":unheard" if unheard else ":mistimed" if mistimed else "")
+    off = verdict == "flagged" or (entry is not None and abs(entry) > ENTRY_LIMIT) or unheard or mistimed
     if not off or verdict == "confirmed" or not raw or meta.get("lyrics_chosen") or meta.get("timings_tried") == tried_key:
         return None
     meta["timings_tried"] = tried_key
@@ -186,7 +214,7 @@ async def better_timing(folder: Path, raw: str, identity: list, duration: float,
         found = await lyrics.candidates(*identity, duration, (meta.get("source_title") or "",), exhaustive=True)
     except Exception:
         log.exception("Other lyric timings unavailable for %s", folder.name)
-        if not unheard:
+        if not unheard and not mistimed:
             return None
         found = []  # the words can still be timed without their stamps (below)
     lyrics.real_lengths([c for c in found if c.get("syncedLyrics")])
@@ -227,20 +255,25 @@ async def better_timing(folder: Path, raw: str, identity: list, duration: float,
             if said and not heard.failed(said) and said.get("heard", 0) >= heard.MIN_HEARD and (said.get("agree") or 0) > best_heard:
                 best, best_heard = (abs(tried or 0), text, lines, c), said["agree"]
                 (trial / "timed.json").replace(folder / "timed.json")
+        elif (was_share is not None and heard.share(trial_timed.get("on_time")) is not None and heard.share(trial_timed["on_time"]) < was_share):
+            continue  # it starts nearer the singer, but fewer of its lines are on time
         elif not heard.failed(said) and tried is not None and (abs(tried) < best[0] - 1 or (verdict == "flagged" and abs(tried) <= ENTRY_LIMIT and best[1] is None)):
             best = (abs(tried), text, lines, c)
             (trial / "timed.json").replace(folder / "timed.json")
     freed = None
-    if unheard and best[1] is None and not timed.get("free"):
+    if (unheard or mistimed) and best[1] is None and not timed.get("free"):
         # karaoke-server: no record's words are sung where they are shown. The words may still be right and their stamps
         # broken: time them without the stamps, and keep that only if they are then heard where they are shown.
         try:
             trial.mkdir(exist_ok=True)
             (trial / "timed.json").unlink(missing_ok=True)
             lines = await asyncio.to_thread(timed_lyrics, trial, raw, stems.path(folder, "vocals"), lyrics.parse_lrc(raw), meta.get("lyrics_duration"), True)
-            said = json.loads((trial / "timed.json").read_text(encoding="utf-8")).get("heard")
+            result = json.loads((trial / "timed.json").read_text(encoding="utf-8"))
+            said, on, was = result.get("heard"), result.get("on_time") or (0, 0), timed.get("on_time") or (0, 0)
             log.info("Lyrics for %s timed without their stamps: heard %s", folder.name, said)
-            if said and not heard.failed(said) and said.get("heard", 0) >= heard.MIN_HEARD and (said.get("agree") or 0) > best_heard:
+            better = (said or {}).get("agree") or 0
+            better = better > best_heard if unheard else on[0] > was[0] and (heard.share(on) or 0) > (was_share or 0) and better >= best_heard - 0.05
+            if said and not heard.failed(said) and said.get("heard", 0) >= heard.MIN_HEARD and better:
                 (trial / "timed.json").replace(folder / "timed.json")
                 freed = lines
         except Exception:
@@ -251,6 +284,7 @@ async def better_timing(folder: Path, raw: str, identity: list, duration: float,
         trial.rmdir()
     if freed is not None:
         meta.pop("lyric_offset", None)
+        old_votes(meta, raw)
         return raw, freed
     if best[1] is None:
         return None
@@ -554,6 +588,9 @@ async def run(state, cache: Path):
                             line["part"] = part
                 except Exception:
                     log.exception("Word timing unavailable for %s", item["id"])
+                if await asyncio.to_thread(wrong_lyrics, folder, meta):
+                    save_meta(folder, meta)
+                    raise WrongLyrics(WRONG_LYRICS)
             item["offset"] = float(meta.get("lyric_offset") or 0)
             # karaoke-server: a lyric video (its own words on screen) can be swapped for scenery on the TV
             # the kind search gave when it was queued (it saw the channel); otherwise read off the YouTube title
@@ -620,7 +657,7 @@ async def run(state, cache: Path):
             if item["gone"]:
                 state.gone[item["id"]] = time.time()
             item["error"] = f"{' and '.join(missing)} not found. Install, open a new terminal, restart KTVibes, then Retry." if missing else youtube.explain(exc)
-            if isinstance(exc, onscreen.NoLyricsOnScreen):
+            if isinstance(exc, (onscreen.NoLyricsOnScreen, WrongLyrics)):
                 item["error"] = str(exc)  # karaoke-server: said as it is
             metrics.record("prep_error", song=item["id"], title=item["title"], error=str(exc)[-300:], bot_check=bool(youtube.BOT_CHECK.search(str(exc))))
             state.promote()
