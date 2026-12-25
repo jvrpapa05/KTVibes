@@ -328,7 +328,7 @@ function reserved(){$('cb-dial').hidden=true;showAttractDial('');}
 function placeLyrics(list){
  lyrics=list;firstLine=lyrics.findIndex(line=>line.text);$('lyrics').replaceChildren();
  slots=[];let slot=0;lyrics.forEach((line,i)=>{if(breakAfter(i-1))slot=0;slots[i]=slot;slot^=1;});
- lyrics.forEach((line,i)=>{const p=el('p',line.units?undefined:line.text||'♪','lyric');p.dir='auto';p.dataset.slot=slots[i];if(line.part)p.dataset.part=line.part;for(const [text,,,latin,hangul,jyutping] of line.units||[]){const span=el('span',undefined,latin||hangul||jyutping?'unit ruby':'unit');if(latin||hangul||jyutping){const word=text.trimEnd(),ruby=el('ruby',word),rt=el('rt');rt.append(el('span',latin||'','latin'),el('span',jyutping||'','jyutping'),el('span',hangul||'','hangul'));ruby.append(rt);span.append(ruby);p.append(span,text.slice(word.length));}else{span.textContent=text;p.append(span);}}$('lyrics').append(p);});$('no-lyrics').hidden=!!lyrics.length||!!state?.current?.onscreen_lyrics;$('lyrics').hidden=!lyrics.length;
+ lyrics.forEach((line,i)=>{const p=el('p',line.units?undefined:line.text||'♪','lyric');p.dir='auto';p.dataset.slot=slots[i];if(line.part)p.dataset.part=line.part;for(const [text,,,latin,hangul,jyutping] of line.units||[]){const span=el('span',undefined,latin||hangul||jyutping?'unit ruby':'unit');if(latin||hangul||jyutping){const word=text.trimEnd(),ruby=el('ruby',word),rt=el('rt');rt.append(el('span',latin||'','latin'),el('span',jyutping||'','jyutping'),el('span',hangul||'','hangul'));ruby.append(rt);span.append(ruby);p.append(span,text.slice(word.length));}else{span.textContent=text;const fill=el('i',undefined,'fill');fill.dataset.text=text;span.append(fill);p.append(span);}}$('lyrics').append(p);});$('no-lyrics').hidden=!!lyrics.length||!!state?.current?.onscreen_lyrics;$('lyrics').hidden=!lyrics.length;
 }
 // Stems are stored scaled down to fit FLAC; the gain restores their original level.
 // Speed changes tempo only (the browser keeps pitch).
@@ -406,6 +406,18 @@ function showTally(between){
 }
 // karaoke-server (user, 2026-12-25): a Bluetooth speaker plays late, so everything on screen that follows the song (lyrics,
 // highlight, count-in, video) waits as long: Display > Sound delay on the phones. heardTime: the place in the song the room hears.
+// The colour's movement (user, 2026-12-25: "It should be smooth, right?"). A word's colour runs on until the next word when
+// the pause between them is short, instead of stopping; and it moves with the screen's own clock, which the player's clock
+// only steers, since that one can move in steps on a TV.
+const SHORT_PAUSE=.4;
+const wipeEnd=(units,i)=>{const end=units[i][2],next=units[i+1]?.[1];return next>end&&next-end<=SHORT_PAUSE?next:end;};
+let steady=null;
+function steadyTime(now,time){
+ if(music.paused||music.seeking||!steady){steady=music.paused?null:{now,time};return time;}
+ const guess=steady.time+(now-steady.now)/1000*(state?.speed??1),off=time-guess;
+ steady={now,time:Math.abs(off)>.15?time:guess+off*Math.min(1,(now-steady.now)/400)};
+ return steady.time;
+}
 const soundDelay=()=>state?.sound_delay||0,heardTime=()=>Math.max(0,music.currentTime-soundDelay());
 // "Match the sound": a beep every 1.2 s and a dot that flashes when the beep should be heard
 const BEAT=1.2;let beatFrom=null,beatNext=0,beatEnds=0;
@@ -479,7 +491,7 @@ function frame(now){
     const t=music.currentTime,ready=[...Array(voice.buffered.length).keys()].some(i=>voice.buffered.start(i)<=t&&t+0.5<voice.buffered.end(i));
     if(ready||performance.now()-lastVoiceSeek>3000){voice.currentTime=t;lastVoiceSeek=performance.now();}
    }
-   const time=music.currentTime-soundDelay()+state.offset;const lines=lyrics;let index=-1;
+   const time=music.currentTime-soundDelay()+state.offset,wipe=steadyTime(now,time);const lines=lyrics;let index=-1;
    // Lines switch on their sung words (start), so a stamp never cuts off the previous line's last word.
    for(let i=0;i<lines.length&&startOf(i)<=time;i++)index=i;
    // The breather hides this panel: wait for layout before measuring a line.
@@ -518,7 +530,7 @@ function frame(now){
    // KTV wipe: each character/word fills left to right over its sung interval.
    for(const n of echoing?[leadLine,index]:[index]){
     const units=lines[n]?.units,spans=$('lyrics').children[n]?.children;
-    if(units&&spans)units.forEach(([,from,to],i)=>spans[i]?.style.setProperty('--p',Math.max(0,Math.min(1,(time-from)/Math.max(.05,to-from)))));
+    if(units&&spans)units.forEach(([,from],i)=>spans[i]?.style.setProperty('--p',Math.max(0,Math.min(1,(wipe-from)/Math.max(.05,wipeEnd(units,i)-from)))));
    }
    $('elapsed').textContent=clock(music.currentTime);$('progress').parentElement.style.setProperty('--p',Math.min(1,music.currentTime/(state.current.duration||1)));
    if(classic()&&state.current.music_end&&!music.paused&&music.currentTime>=state.current.music_end)finish();
