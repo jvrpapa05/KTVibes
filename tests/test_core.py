@@ -1879,6 +1879,21 @@ class MusicEndTest(unittest.TestCase):
             end = stems.song_end(Path(folder))
         self.assertAlmostEqual(end, 7, delta=0.3)
 
+    def test_a_section_that_is_early_goes_where_it_is_heard(self):
+        # user 2026-12-25: "sometimes the lyrics is too fast, sometimes too slow on the same song"
+        from ktvibes import heard
+        text = ["we walk along the river", "until the morning light", "nobody knows the reason", "but everybody sings", "carry me over water", "carry me home again"]
+        def song(starts):
+            return [{"t": t, "text": x, "units": [[w, t + i * .4, t + i * .4 + .3] for i, w in enumerate(x.split())]} for t, x in zip(starts, text)]
+        said = [{"w": w, "s": s, "e": e} for line in song([10, 15, 42, 47, 60, 65]) for w, s, e in line["units"]]
+        self.assertIsNone(heard.moved(song([10, 15, 42.2, 47, 60, 65]), said))   # small errors are left to the aligner
+        shown = song([10, 15, 20, 25, 60, 65]); shown[3]["text"] = "la la"; shown[3]["units"] = [["la", 25, 25.3], ["la", 25.4, 25.7]]
+        shown.insert(4, {"t": 28, "text": "", "units": []})
+        self.assertEqual(heard.on_time(shown, said), (4, 5))
+        new = heard.moved(shown, said)
+        self.assertEqual([round(l["t"]) for l in new], [10, 15, 42, 47, 50, 60, 65])   # the unheard line and the pause go along
+        self.assertNotIn("units", new[2]); self.assertIn("units", new[0]); self.assertEqual(shown[2]["t"], 20)
+
     def test_every_song_plays_equally_loud(self):
         # user 2026-12-25: changing the volume for every song is "very tedious"
         import numpy as np, soundfile as sf

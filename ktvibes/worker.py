@@ -11,7 +11,7 @@ import soundfile as sf
 from . import align, guides, heard, onscreen, songbook, spotify, stems, still, youtube, lyrics, metrics
 
 log = logging.getLogger(__name__)
-TIMING_VERSION = 12  # bump when alignment or guide output changes, so cached timing is rebuilt (11: align.song_shift; 12: heard.check)
+TIMING_VERSION = 13  # bump when alignment or guide output changes, so cached timing is rebuilt (11: align.song_shift; 12: heard.check)
 LYRICS_RECHECK = 7 * 86400  # a song LRCLIB had no lyrics for is looked up again after this long
 STARTED = time.time()  # energy-only timing (aligner failed) cached before this run is retried once
 
@@ -72,6 +72,26 @@ def fetch_video(video_id, folder, progress):
 # repeat of the melody); a big shift is only for videos that really are longer (a story intro).
 MATCHED_LENGTH = 5.0
 
+def section_timing(folder, vocals, samples, rate, energy, lines, said):
+    """karaoke-server (user, 2026-12-25: "sometimes the lyrics is too fast, sometimes too slow on the same song"): lines and
+    sections that are early or late go where Whisper heard them (heard.moved), and the aligner places their words there.
+    Kept only when more lines are then on time and no fewer agree with what is sung. Returns (lines, check)."""
+    try:
+        words = heard.transcript(vocals, lines)
+        new = heard.moved(lines, words) if words else None
+        if new is None:
+            return lines, said
+        align.align(new, samples, rate)
+        lyrics.time_units(new, energy)
+        before, after = heard.on_time(lines, words), heard.on_time(new, words)
+        agree = heard.agreement(new, words)
+        if after[0] > before[0] and (agree["agree"] or 0) >= (heard.agreement(lines, words)["agree"] or 0) - 0.02:
+            log.info("Lyric sections for %s moved to where they are heard: %d of %d lines on time, now %d of %d", folder.name, *before, *after)
+            return new, {**said, **agree, "sections": [before[0], after[0]]}
+    except Exception:
+        log.exception("Section timing unavailable for %s", folder.name)
+    return lines, said
+
 def timed_lyrics(folder: Path, raw: str, samples_path: Path, lines: list[dict], lyric_duration: float | None = None, free: bool = False) -> list[dict]:
     """Word timing and guides for these lyrics, reused from timed.json when the LRC text is unchanged.
     karaoke-server: `free` times them without trusting their stamps (align.free_stamps); it raises if that can't be done."""
@@ -113,6 +133,8 @@ def timed_lyrics(folder: Path, raw: str, samples_path: Path, lines: list[dict], 
     said = heard.check(samples_path, lines)
     if heard.failed(said):
         log.info("Lyrics for %s are not what is sung: %s", folder.name, said)
+    elif said and aligned:
+        lines, said = section_timing(folder, samples_path, samples, rate, energy, lines, said)
     lines = lyrics.add_jyutping(guides.add_hangul(lyrics.add_korean_romanization(lyrics.add_pinyin(lyrics.add_romaji(lines)))))
     temporary = folder / "timed.tmp"
     # karaoke-server: how far the first line is from the singer's first phrase; search only offers library songs

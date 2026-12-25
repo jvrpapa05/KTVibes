@@ -134,6 +134,115 @@ def check(vocals: Path, lines: list[dict]) -> dict | None:
         log.exception("Lyrics check unavailable for %s", vocals.parent.name)
         return None
 
+# Sections of a song that are early or late (user, 2026-12-25: "sometimes the lyrics is too fast, sometimes too slow on
+# the same song") ------------------------------------------------------------------------------------------------------
+# One shift for the whole song can't fix lyrics whose verses are off by different amounts, and the word alignment looks
+# only +-0.4 s around a line. Whisper's word times say where each line really is; the aligner then places its words.
+OFF = 0.6  # seconds a line must be off before it is moved: less is left to the word alignment
+
+def offsets(lines: list[dict], words: list[dict]) -> dict[int, tuple[float, int]]:
+    """{line index: (seconds from where it is shown to where it is heard, words that say so)}. The lyrics and the
+    transcript are matched word by word in order; of equal matches (a repeated chorus) the nearest in time wins."""
+    import statistics
+    sung = [(norm(u[0]), u[1], i) for i, line in enumerate(lines) for u in line.get("units") or [] if norm(u[0])]
+    said = [(norm(w["w"]), w["s"]) for w in words if norm(w["w"])]
+    if not sung or not said:
+        return {}
+    known: dict = {}
+    def same(a, b):
+        if (a, b) not in known:
+            known[a, b] = similar(a, b)
+        return known[a, b]
+    n, m = len(sung), len(said)
+    best = [[0.0] * (m + 1) for _ in range(n + 1)]
+    for i in range(n - 1, -1, -1):
+        row, below = best[i], best[i + 1]
+        word, at, _ = sung[i]
+        for j in range(m - 1, -1, -1):
+            score = max(below[j], row[j + 1])
+            if same(word, said[j][0]):
+                score = max(score, below[j + 1] + 1 - min(abs(said[j][1] - at), 60) * 0.005)
+            row[j] = score
+    found: dict[int, list[float]] = {}
+    i = j = 0
+    while i < n and j < m:
+        word, at, line = sung[i]
+        if same(word, said[j][0]) and best[i][j] == best[i + 1][j + 1] + 1 - min(abs(said[j][1] - at), 60) * 0.005:
+            found.setdefault(line, []).append(said[j][1] - at)
+            i, j = i + 1, j + 1
+        elif best[i][j] == best[i + 1][j]:
+            i += 1
+        else:
+            j += 1
+    size: dict[int, int] = {}
+    for _, _, line in sung:
+        size[line] = size.get(line, 0) + 1
+    out = {}
+    for line, off in found.items():
+        middle = statistics.median(off)
+        near = sum(abs(o - middle) <= 0.5 for o in off)
+        if near >= max(2, size[line] / 2):  # half of the line's words say the same
+            out[line] = (middle, near)
+    return out
+
+def moved(lines: list[dict], words: list[dict]) -> list[dict] | None:
+    """A copy of the lines with the stamps of early and late sections put where they are heard, words untimed there;
+    None when nothing is off. A line is moved when the next line heard before or after it is off the same way, or when
+    at least four of its words agree; lines not heard go along with moved lines on both sides of them."""
+    import copy
+    found = offsets(lines, words)
+    known = sorted(found)
+    shift: dict[int, float] = {}
+    for at, index in enumerate(known):
+        by, count = found[index]
+        beside = [found[i][0] for i in known[max(0, at - 1):at] + known[at + 1:at + 2]]
+        if abs(by) > OFF and (count >= 4 or any(abs(other) > OFF and (other > 0) == (by > 0) for other in beside)):
+            shift[index] = by
+    if not shift:
+        return None
+    for before, after in zip(known, known[1:]):
+        for index in range(before + 1, after):
+            if before in shift and after in shift:
+                part = (index - before) / (after - before)
+                shift[index] = shift[before] * (1 - part) + shift[after] * part
+            elif before in shift and (not lines[index]["text"] or lines[index]["t"] <= lines[before]["t"] + shift[before]):
+                shift[index] = shift[before]  # the pause after the section, or a line it would otherwise overtake
+            elif after in shift and lines[index]["t"] >= lines[after]["t"] + shift[after]:
+                shift[index] = shift[after]
+    if known[-1] in shift:  # and what follows the last line heard
+        for index in range(known[-1] + 1, len(lines)):
+            shift[index] = shift[known[-1]]
+    new = copy.deepcopy(lines)
+    for index, by in shift.items():
+        new[index]["t"] = round(max(0.0, new[index]["t"] + by), 2)
+        new[index].pop("units", None)
+    last = 0.0
+    for index, line in enumerate(new):  # lines keep their order; one that isn't moved gives way to those that are
+        if index not in shift:
+            ahead = [new[i]["t"] for i in range(index + 1, len(new)) if i in shift][:1]
+            if ahead and line["t"] > ahead[0]:
+                line["t"] = ahead[0]
+                line.pop("units", None)
+        if line["t"] < last:
+            line["t"] = last
+            line.pop("units", None)
+        last = line["t"]
+    return new
+
+def on_time(lines: list[dict], words: list[dict]) -> tuple[int, int]:
+    """(lines heard within OFF seconds of where they are shown, lines heard at all)."""
+    found = offsets(lines, words)
+    return sum(abs(by) <= OFF for by, _ in found.values()), len(found)
+
+def transcript(vocals: Path, lines: list[dict]) -> list[dict] | None:
+    """The kept transcript these lines agree with best (see check), or None."""
+    try:
+        kept = json.loads((Path(vocals).parent / "heard.json").read_text(encoding="utf-8"))["transcripts"]
+    except (OSError, ValueError, KeyError):
+        return None
+    scored = [(agreement(lines, t["words"])["agree"] or 0, len(t["words"]), t["words"]) for t in kept]
+    return max(scored, key=lambda s: s[:2])[2] if scored else None
+
 if __name__ == "__main__":  # python -m ktvibes.heard --download: fetch the model (install-native.sh)
     import sys
     if "--download" in sys.argv:
