@@ -259,3 +259,8 @@ body.still :is(.tv-tools,.tv-bottom,.open-remote){opacity:0;pointer-events:none}
 /* karaoke-server: a thin dark outline, as on a videoke machine, so blue also reads over a blue sky or a pale video */
 .tv[data-lyrics=two] #lyrics .lyric.past{text-shadow:0 0 .03em #000,0 0 .06em #000,.03em .03em .03em #000,-.03em -.03em .03em #000,.03em -.03em .03em #000,-.03em .03em .03em #000}
 #lyrics .lyric.active{filter:drop-shadow(0 0 .03em #000) drop-shadow(0 2px 4px #000)}
+/* karaoke-server (user, 2026-12-25): duets: green = female, blue = male, yellow = both. Words not sung yet carry a pale tint of
+   the colour, so each singer sees their line coming. */
+#lyrics .lyric[data-part=m]{--next:#cfe4ff}#lyrics .lyric[data-part=f]{--sung:#35d65b;--next:#d0ffd9}#lyrics .lyric[data-part=b]{--sung:#ffd22e;--next:#fff2bf}
+#lyrics .lyric[data-part]:not(.past){color:var(--next)}
+#lyrics .lyric[data-part].active .unit{background-image:linear-gradient(90deg,var(--sung) calc(var(--p)*100%),var(--next) calc(var(--p)*100%))}

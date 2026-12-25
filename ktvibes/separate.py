@@ -166,6 +166,22 @@ def separate(source: Path, destination: Path) -> tuple[float, float]:
         MODEL = name
     return time.monotonic() - started, gain
 
+def all_vocals(mix: torch.Tensor) -> torch.Tensor:
+    """karaoke-server: every voice in a (2, samples) mix at SAMPLE_RATE, by the all-vocals model (voices.py: the second singer
+    of a duet, left in the instrumental stem). The model is loaded for the call and freed again."""
+    from .roformer.mel_band_roformer import MelBandRoformer
+    name = "mel_band_roformer_kim"
+    with _lock:
+        model = MelBandRoformer(**MEL_BAND_CONFIG)
+        model.load_state_dict(torch.load(download(name), map_location="cpu", weights_only=True))
+        model = model.to(_device()).eval()
+        try:
+            return _roformer_vocals(model, mix.float(), ROFORMERS[name]["chunk"], ROFORMERS[name]["overlap"])
+        finally:
+            del model
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+
 def _htdemucs_stems(model, source: Path):
     from demucs.apply import apply_model
     audio = AudioFile(str(source)).read(streams=0, samplerate=model.samplerate, channels=model.audio_channels)

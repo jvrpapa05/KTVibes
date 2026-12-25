@@ -8,7 +8,7 @@ import sys
 import time
 from pathlib import Path
 import soundfile as sf
-from . import align, guides, heard, onscreen, songbook, spotify, stems, still, youtube, lyrics, metrics
+from . import align, guides, heard, onscreen, songbook, spotify, stems, still, youtube, lyrics, metrics, voices
 
 log = logging.getLogger(__name__)
 TIMING_VERSION = 13  # bump when alignment or guide output changes, so cached timing is rebuilt (11: align.song_shift; 12: heard.check)
@@ -548,6 +548,10 @@ async def run(state, cache: Path):
                         raw, item["lyrics"] = better
                     item["uncovered"] = await asyncio.to_thread(sung_without_lyrics, folder, item["lyrics"])
                     lyrics.line_starts(item["lyrics"])  # cheap, so kept out of the timing cache
+                    # karaoke-server: a duet's lines are green (her), blue (him) or yellow (both), see voices.py
+                    for line, part in zip(item["lyrics"], await asyncio.to_thread(voices.parts, folder, item["lyrics"], item["artist"], item["title"], meta.get("source_title") or "") or []):
+                        if part:
+                            line["part"] = part
                 except Exception:
                     log.exception("Word timing unavailable for %s", item["id"])
             item["offset"] = float(meta.get("lyric_offset") or 0)
